@@ -188,7 +188,8 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	// Check receipts from sessions recorded before 0.44 still render, frozen at their check.
 	const peekArgs = { jobId, timeoutMs: 0 };
 	const peekRow = row(first.tool, "peek", peekArgs);
-	const peek = { details: { ...original.result.details, callType: "collect", operation: "peek", elapsedMs: 1000 } };
+	const peek = { details: { ...original.result.details, callType: "collect", operation: "peek", elapsedMs: 1000,
+		pending: true, terminal: false, background: true, quietForMs: 4, checkedAt: Date.now() } }; // fields older versions recorded
 	peekRow.update(peek, false);
 	assert.match(peekRow.render(), /grok-4\.6 · \w+ · \d+s · checked · running at check/);
 	const frozenCheck = peekRow.render(200);
