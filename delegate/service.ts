@@ -38,7 +38,6 @@ export function enqueueDelegate(input: {
 	identity: Omit<RunIdentity, "tools" | "capabilities">;
 	agent: AgentConfig;
 	task: string;
-	timeoutMs: number;
 	background: boolean;
 	config: Pick<DelegateConfig, "hardTimeoutMs" | "maxOutputBytes">;
 	signal?: AbortSignal;
@@ -71,7 +70,7 @@ export function enqueueDelegate(input: {
 		return input.scheduler.enqueue({
 			archive: { runId: archive.data.runId, sessionFile: archive.paths.session }, capabilities, meter: archive.tg,
 			kind: input.identity.kind, model: input.identity.requestedModel, reasoning: agent.thinking, ...(speed ? { speed } : {}),
-			local, task: input.task, timeoutMs: input.timeoutMs,
+			local, task: input.task,
 			...(local ? { resourceGroup: { key: "local-delegate", capacity: 1 } } : {}),
 			background: input.background, cancelOnAbort: input.background ? undefined : input.signal,
 			...(hook ? { onComplete: async (snap: JobSnapshot): Promise<CompletionHookResult> => {

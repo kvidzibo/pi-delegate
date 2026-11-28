@@ -88,9 +88,6 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		assert.equal(result.details.ok, true);
 		assert.equal(result.isError, false);
 		assert.equal(result.details.status, status);
-		assert.equal(result.details.pending, true);
-		assert.equal(result.details.terminal, false);
-		assert.equal(result.details.background, true);
 		assert.equal(result.details.callType, callType);
 		assert.equal(result.details.operation, operation);
 		assert.equal(result.details.answer, undefined);
@@ -139,7 +136,6 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 			assert.equal(card.exitCode, outcome.exitCode);
 			assert.equal(card.stopReason, outcome.stopReason);
 			assert.equal(card.stderrTail, outcome.stderrTail || undefined);
-			assert.equal(card.terminal, true);
 			assert.equal(card.answer, rawText);
 			const metadata = JSON.parse(readFileSync(join(dirname(card.sessionFile), "metadata.json"), "utf8"));
 			assert.ok(Number.isFinite(card.durationMs) && card.durationMs >= 0);
@@ -211,7 +207,7 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 			assert.equal(queued.details.reason, "gpu"); assert.match(queued.content[0].text, /Waiting for gpu/);
 			const stopped = await halt({ jobId: queued.details.jobId, kill });
 			assert.equal(stopped.details.ok, false); assert.equal(stopped.isError, true); assert.equal(stopped.details.answer, "aborted");
-			assert.equal(stopped.details.stopReason, "aborted"); assert.equal(stopped.details.pending, false);
+			assert.equal(stopped.details.stopReason, "aborted");
 			assert.equal(stopped.details.operation, kill ? "cancel" : "wrap");
 			stoppedIds.push(queued.details.jobId);
 		}

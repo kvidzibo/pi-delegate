@@ -9,10 +9,9 @@ import { JobScheduler } from "../jobs.ts";
 
 test("timer bounds reject overflow before config, waits or unguarded spawning can arm a 1ms timer", async () => {
 	const config = JSON.parse(readFileSync(new URL("../config.json", import.meta.url), "utf8"));
-	const max = { ...config, maxTimeoutMs: MAX_TIMER_MS };
-	for (const field of ["defaultTimeoutMs", "maxTimeoutMs", "hardTimeoutMs"]) {
-		assert.doesNotThrow(() => parseDelegateConfig({ ...max, [field]: MAX_TIMER_MS }, "test"));
-		assert.throws(() => parseDelegateConfig({ ...max, [field]: MAX_TIMER_MS + 1 }, "test"), new RegExp(field));
+	for (const field of ["defaultTimeoutMs", "hardTimeoutMs"]) {
+		assert.doesNotThrow(() => parseDelegateConfig({ ...config, [field]: MAX_TIMER_MS }, "test"));
+		assert.throws(() => parseDelegateConfig({ ...config, [field]: MAX_TIMER_MS + 1 }, "test"), new RegExp(field));
 	}
 	const scheduler = new JobScheduler({ maxConcurrent: 1, maxLocalConcurrent: 1, maxQueued: 1 });
 	for (const value of [MAX_TIMER_MS + 1, Number.MAX_SAFE_INTEGER + 1, Infinity, 1.5]) {

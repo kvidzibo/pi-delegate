@@ -8,7 +8,7 @@ import { loadDelegateConfig } from "../../delegate/config.ts";
 import { ModelCommand } from "../../delegate/model-command.ts";
 import { CHECKPOINT_MESSAGE } from "../../delegate/checkpoints.ts";
 
-/** Installed-loader probe: real scheduler, saved response, accounting and native settings; synthetic workers only. */
+/** Installed-loader probe: real scheduler, accounting and native settings; synthetic workers only. */
 export async function checkpointsProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) {
 	const userPath = join(getAgentDir(), "delegate.json");
 	const role = { model: "test/advisor", prompt: "Give bounded advice.", thinking: "off", tools: [], extensions: false };
@@ -71,7 +71,6 @@ export async function checkpointsProbe(pi: ExtensionAPI, ctx: ExtensionCommandCo
 		assert.equal(calls, 1);
 		assert.equal(feedback.entries[0].customType, CHECKPOINT_MESSAGE);
 		assert.match(feedback.entries[0].content, /Reuse the existing helper/);
-		assert.doesNotMatch(feedback.entries[0].content, /Response saved to:/);
 		assert.match(observedTask, /Fix the parser without changing public APIs/);
 		assert.match(observedTask, /Tests passed/);
 		assert.ok(observedTask.length <= 20000);

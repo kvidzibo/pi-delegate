@@ -342,7 +342,6 @@ export async function panelProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext)
 		await afterFrame(beforeFrame);
 		assert.ok(!tui.captureRenderState().previousLines.some((s: string) => s.includes("delegate  ")), "idle widget height/content must be removed on screen");
 		const reused = await launch("reused");
-		assert.equal(reused.result.details.background, true);
 		const reusedBefore = reused.render(100); frame(); writes.length = 0; beforeFrame = frames;
 		runs.at(-1)!.input.onEvent?.({ type: "tool_execution_start", toolName: "bash", toolCallId: "reused-bash", args: { command: "ls" } });
 		assert.deepEqual(reused.render(100), reusedBefore); await afterFrame(beforeFrame); noReset();

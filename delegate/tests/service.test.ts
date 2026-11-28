@@ -22,13 +22,13 @@ test("role response policy is snapshotted, formats instructions and returns answ
 	for (const background of [false, true]) {
 		for (const [text, stopReason] of [["Review: 界", "stop"], ["Partial failure", "error"], ["", "stop"]]) {
 			let finish!: () => void;
-			const block = scheduler.enqueue({ kind: "recon", model: agent.model, local: false, task: "block", timeoutMs: 1000,
+			const block = scheduler.enqueue({ kind: "recon", model: agent.model, local: false, task: "block",
 				run: () => new Promise(resolve => { finish = () => resolve({ text: "done", exitCode: 0, stderrTail: "" }); }) });
 			const accepted = { ...agent, responseTemplate: template };
 			const expectedPrompt = agentPrompt(accepted);
 			const job = enqueueDelegate({ scheduler, accounting, agent: accepted,
 				identity: { kind: "review", requestedModel: agent.model, thinking: "off", cwd: root, parentSessionId: "test", toolCallId: "test" },
-				task: "Exact task", timeoutMs: 1000, background, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
+				task: "Exact task", background, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
 				childRunner: async input => {
 					assert.equal(input.task, "Exact task");
 					assert.equal(readFileSync(input.promptSourcePath, "utf8"), expectedPrompt);
@@ -47,12 +47,12 @@ test("role response policy is snapshotted, formats instructions and returns answ
 	const schema = { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] };
 	const schemaAgent = { ...agent, responseTemplate: template, responseSchema: schema, responseRepairAttempts: 1 };
 	let release!: () => void;
-	const blocked = scheduler.enqueue({ kind: "recon", model: agent.model, local: false, task: "block", timeoutMs: 1000,
+	const blocked = scheduler.enqueue({ kind: "recon", model: agent.model, local: false, task: "block",
 		run: () => new Promise(resolve => { release = () => resolve({ text: "done", exitCode: 0, stderrTail: "" }); }) });
 	const expectedSchema = structuredClone(schema);
 	const schemaJob = enqueueDelegate({ scheduler, accounting, agent: schemaAgent,
 		identity: { kind: "review", requestedModel: agent.model, thinking: "off", cwd: root, parentSessionId: "test", toolCallId: "schema" },
-		task: "JSON response", timeoutMs: 1000, background: true, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
+		task: "JSON response", background: true, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
 		childRunner: async input => {
 			assert.deepEqual(JSON.parse(readFileSync(input.responseFormatPath!, "utf8")), { schema: expectedSchema, repairAttempts: 1, maxOutputBytes: 4096 });
 			assert.equal(statSync(input.responseFormatPath!).mode & 0o777, 0o600);
@@ -83,7 +83,7 @@ test("a switched-off response schema runs exactly like a schema-less role", asyn
 		let prompt: string | undefined, responseFormatPath: string | undefined;
 		const job = enqueueDelegate({ scheduler, accounting, agent: policy,
 			identity: { kind: "implement", requestedModel: policy.model, thinking: "off", cwd: root, parentSessionId: "test", toolCallId: id },
-			task: "Exact task", timeoutMs: 1000, background: false, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
+			task: "Exact task", background: false, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
 			childRunner: async input => {
 				prompt = readFileSync(input.promptSourcePath, "utf8");
 				responseFormatPath = input.responseFormatPath;
@@ -110,7 +110,7 @@ test("accepted speed applies only to supported models and is recorded for cards 
 		let launched: unknown, recorded: unknown;
 		const job = enqueueDelegate({ scheduler, accounting, agent, onAccepted: archive => { recorded = archive.data.speed; },
 			identity: { kind: "recon", requestedModel: model, thinking: "off", cwd: root, parentSessionId: "test", toolCallId: "test" },
-			task: "Exact task", timeoutMs: 1000, background: false, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
+			task: "Exact task", background: false, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
 			childRunner: async input => { launched = input.speed; return { text: "done", exitCode: 0, stderrTail: "" }; },
 		});
 		agent.speed = "standard";
@@ -145,7 +145,7 @@ test("cards and archives share one generation-rate measurement", async (t) => {
 	const agent: AgentConfig = { model: "hosted/mock", prompt: "p", thinking: "off", tools: [], extensions: false };
 	const job = enqueueDelegate({ scheduler, accounting, agent,
 		identity: { kind: "review", requestedModel: agent.model, thinking: "off", cwd: root, parentSessionId: "test", toolCallId: "tg" },
-		task: "t", timeoutMs: 1000, background: true, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
+		task: "t", background: true, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
 		childRunner: async input => {
 			now = 1_000;
 			input.onEvent?.({ type: "message_start", message: { role: "assistant" } });

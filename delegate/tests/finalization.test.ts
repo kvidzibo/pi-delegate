@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { JobScheduler, type JobRun } from "../jobs.ts";
 import type { ChildControl, ChildResult } from "../../child-runtime/spawn.ts";
 
-const base = { kind: "recon" as const, model: "test/model", local: true, task: "fixture", timeoutMs: 1000 };
+const base = { kind: "recon" as const, model: "test/model", local: true, task: "fixture" };
 const ok: ChildResult = { text: "Available evidence.", exitCode: 0, stderrTail: "", stopReason: "stop" };
 
 function setup() {

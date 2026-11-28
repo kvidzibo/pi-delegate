@@ -188,13 +188,12 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	// Check receipts from sessions recorded before 0.44 still render, frozen at their check.
 	const peekArgs = { jobId, timeoutMs: 0 };
 	const peekRow = row(first.tool, "peek", peekArgs);
-	const peek = { details: { ...original.result.details, callType: "collect", operation: "peek", pending: true, checkedAt: Date.now(), elapsedMs: 1000 } };
+	const peek = { details: { ...original.result.details, callType: "collect", operation: "peek", elapsedMs: 1000 } };
 	peekRow.update(peek, false);
 	assert.match(peekRow.render(), /grok-4\.6 · \w+ · \d+s · checked · running at check/);
 	const frozenCheck = peekRow.render(200);
-	const secondCheck = { details: { ...peek.details, checkedAt: peek.details.checkedAt + 60000 } };
 	const timedRow = row(first.tool, "timed-check", peekArgs);
-	timedRow.update({ ...secondCheck, details: { ...secondCheck.details, elapsedMs: 192000, sincePreviousCheckMs: 60000 } }, false);
+	timedRow.update({ details: { ...peek.details, elapsedMs: 192000, sincePreviousCheckMs: 60000 } }, false);
 	assert.match(timedRow.render(200), /3m 12s · checked · running at check · since previous check 1m 0s/);
 	for (const width of [1, 16, 80, 120]) timedRow.render(width);
 	assert.equal(peekRow.render(200), frozenCheck, "later checks cannot change a frozen receipt");
@@ -224,7 +223,7 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	assert.match(original.row.render(), /xai\/grok-4\.6/);
 	for (const width of [1, 2, 8, 16, 80]) original.row.render(width);
 	const collectArgs = { jobId }; const collectRow = row(first.tool, "collect", collectArgs);
-	collectRow.update({ details: { ...(await finished("origin")), callType: "collect", operation: "wait", pending: false } }, false);
+	collectRow.update({ details: { ...(await finished("origin")), callType: "collect", operation: "wait" } }, false);
 	assert.match(collectRow.render(), /review · ○ Finished · needs validation · grok-4\.6/);
 	assert.match(collectRow.render(), /result collected/); assert.doesNotMatch(collectRow.render(), /Review complete|test.mjs/);
 	assert.equal(entries.filter((e) => e.customType === CARD_STATE_TYPE).length, completedBeforeOriginal + 1);

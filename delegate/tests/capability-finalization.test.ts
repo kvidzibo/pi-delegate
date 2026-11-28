@@ -38,7 +38,7 @@ test("combined scheduler/card snapshots detach capabilities, resource state and 
 	const finalization: FinalizationProgress = { phase: "answering", reason: "context_budget", activeTools: 0,
 		headroom: { policyId: "a".repeat(64), phase: "limited", limited: true } };
 	const capabilities = describeCapabilities(["read", "bash"]);
-	const job = scheduler.enqueue({ kind: "recon", model: "mock/model", local: true, task: "Owned offline metadata fixture", timeoutMs: 1000,
+	const job = scheduler.enqueue({ kind: "recon", model: "mock/model", local: true, task: "Owned offline metadata fixture",
 		capabilities, resourceGroup: { key: "offline-fixture", capacity: 1 }, run: async (_handle, _signal, onEvent) => {
 			onEvent({ type: "delegate_finalization", state: finalization }); await pending;
 			return { text: "Evidence", exitCode: 0, stderrTail: "", stopReason: "context_budget", finalization };

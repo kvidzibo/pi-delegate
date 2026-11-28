@@ -5,7 +5,7 @@ import { parseDelegateCall, parseStopCall, JobScheduler, type EnqueueInput, type
 
 const limits = { maxConcurrent: 4, maxLocalConcurrent: 1, maxQueued: 16 };
 const ok: ChildResult = { text: "ok", exitCode: 0, stderrTail: "" };
-const callConfig = { maxTaskChars: 20000, defaultTimeoutMs: 300000, maxTimeoutMs: 900000 };
+const callConfig = { maxTaskChars: 20000 };
 
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
@@ -52,7 +52,6 @@ function enq(
 		kind: "recon",
 		model: "local-qwen38/qwen38-q4km",
 		local: true,
-		timeoutMs: 5000,
 		...input,
 	};
 }
@@ -94,7 +93,7 @@ test("model parameters are rejected for every role", () => {
 	}
 });
 
-test("activity snapshots are detached from the scheduler and other wait observers", async () => {
+test("activity snapshots are detached from the scheduler", async () => {
 	const finish = deferred();
 	let emit!: (event: unknown) => void;
 	const scheduler = new JobScheduler(limits);
@@ -107,27 +106,16 @@ test("activity snapshots are detached from the scheduler and other wait observer
 		emit({ type: "tool_execution_start", toolName: "read", toolCallId: "a", args: { path: "one" } });
 		emit({ type: "tool_execution_end", toolName: "read", toolCallId: "a" });
 		emit({ type: "tool_execution_start", toolName: "bash", toolCallId: "b", args: { command: "two" } });
-		for (const snap of [scheduler.get(job.id), scheduler.list()[0], scheduler.active()[0], await scheduler.wait(job.id, { timeoutMs: 0 })]) {
+		for (const snap of [scheduler.get(job.id), scheduler.list()[0], scheduler.active()[0]]) {
 			snap.current!.name = "corrupted";
 			snap.activity[0].args = "corrupted";
 		}
 		assert.equal(scheduler.get(job.id).current!.name, "bash");
 		assert.equal(scheduler.get(job.id).activity[0].args, "one");
-		const mutating = scheduler.wait(job.id, { onSnapshot: snap => {
-			snap.activity[0].name = "corrupted";
-			if (snap.current) snap.current.name = "corrupted";
-			snap.status = "failed";
-		} });
-		const observed: ReturnType<JobScheduler["get"]>[] = [];
-		const observing = scheduler.wait(job.id, { onSnapshot: snap => { observed.push(snap); } });
-		emit({ type: "tool_execution_update", toolName: "bash", toolCallId: "b" });
 		finish.resolve();
-		const results = await Promise.all([mutating, observing]);
-		for (const snap of results) assert.equal(snap.status, "done");
-		for (const snap of [...observed, ...results]) {
-			assert.equal(snap.activity[0].name, "read");
-			if (snap.current) assert.equal(snap.current.name, "bash");
-		}
+		const done = await scheduler.wait(job.id);
+		assert.equal(done.status, "done");
+		assert.equal(done.activity[0].name, "read");
 	} finally {
 		finish.resolve();
 		await scheduler.shutdown();
@@ -228,7 +216,7 @@ test("hosted is not blocked by local gpu queue", async () => {
 	await scheduler.shutdown();
 });
 
-test("child run starts only after slot; timeout is not queue time", async () => {
+test("child run starts only after slot", async () => {
 	const starts: number[] = [];
 	const gate = deferred();
 	const scheduler = new JobScheduler(limits);
@@ -262,7 +250,7 @@ test("child run starts only after slot; timeout is not queue time", async () => 
 	assert.ok(starts[1]! - queuedAt >= 30);
 });
 
-test("peek does not wait; wait timeout leaves job running", async () => {
+test("wait timeout leaves job running", async () => {
 	const gate = deferred();
 	const scheduler = new JobScheduler(limits);
 	const job = scheduler.enqueue(
@@ -275,8 +263,6 @@ test("peek does not wait; wait timeout leaves job running", async () => {
 		}),
 	);
 	await waitUntil(() => scheduler.get(job.id).status === "running");
-	const peeked = await scheduler.wait(job.id, { timeoutMs: 0 });
-	assert.equal(peeked.status, "running");
 	const timed = await scheduler.wait(job.id, { timeoutMs: 20 });
 	assert.equal(timed.status, "running");
 	gate.resolve();
@@ -330,7 +316,7 @@ test("shutdown drops queue and aborts running", async () => {
 	assert.throws(() => scheduler.enqueue(enq({ task: "late", run: runOk() })), /shutdown/);
 });
 
-test("fg abort cancels queued job", async () => {
+test("cancelOnAbort cancels a queued job", async () => {
 	const scheduler = new JobScheduler(limits);
 	const gate = deferred();
 	scheduler.enqueue(
@@ -352,7 +338,7 @@ test("fg abort cancels queued job", async () => {
 	await scheduler.shutdown();
 });
 
-test("collect wait abort does not kill a background job", async () => {
+test("an aborted wait does not kill the job", async () => {
 	const gate = deferred();
 	const scheduler = new JobScheduler(limits);
 	const job = scheduler.enqueue(
@@ -383,7 +369,7 @@ test("collect wait abort does not kill a background job", async () => {
 	await scheduler.shutdown();
 });
 
-test("fg abort kills a running local job; bg has no cancelOnAbort", async () => {
+test("cancelOnAbort kills a running local job; without it the job survives", async () => {
 	const scheduler = new JobScheduler(limits);
 	const ac = new AbortController();
 	let sawAbort = false;
@@ -410,7 +396,7 @@ test("fg abort kills a running local job; bg has no cancelOnAbort", async () => 
 	await scheduler.shutdown();
 });
 
-test("fg plus bg local never overlap", async () => {
+test("local jobs with and without cancelOnAbort never overlap", async () => {
 	let current = 0;
 	let maxSeen = 0;
 	const scheduler = new JobScheduler(limits);
@@ -470,7 +456,7 @@ test("onChange throw still starts the next eligible job", async () => {
 	await scheduler.shutdown();
 });
 
-test("fg wait budget includes queue time", async () => {
+test("wait budget includes queue time", async () => {
 	const gate = deferred();
 	const scheduler = new JobScheduler(limits);
 	scheduler.enqueue(

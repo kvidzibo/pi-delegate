@@ -4,7 +4,7 @@ import type { ChildControl, ChildResult } from "../../child-runtime/spawn.ts";
 import { JobScheduler, type JobRun } from "../jobs.ts";
 
 const ok: ChildResult = { text: "collectible answer", exitCode: 0, stderrTail: "" };
-const base = { kind: "recon" as const, model: "ollama/qwen3:8b", local: true, task: "test", timeoutMs: 1000 };
+const base = { kind: "recon" as const, model: "ollama/qwen3:8b", local: true, task: "test" };
 
 // Assert ownership directly rather than relying on nondeterministic garbage collection.
 // A control callback closes over the subprocess, including uncapped assistant state.

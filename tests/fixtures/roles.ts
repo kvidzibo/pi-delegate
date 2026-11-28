@@ -109,7 +109,7 @@ export async function rolesProbe(ctx: ExtensionCommandContext) {
 		},
 			run: (_archive: unknown, _id: unknown, run: Function) => run(() => {}) } as any,
 		identity: { kind: "recon", cwd: ctx.cwd, parentSessionId: "test", toolCallId: "test", requestedModel: config.agents.recon.model, thinking: config.agents.recon.thinking },
-		agent: config.agents.recon, task: "queued", timeoutMs: 1000, background: true, config,
+		agent: config.agents.recon, task: "queued", background: true, config,
 		childRunner: async input => { launched = input; return { text: "done", exitCode: 0, stderrTail: "" }; },
 	});
 	const original = structuredClone(config.agents.recon);

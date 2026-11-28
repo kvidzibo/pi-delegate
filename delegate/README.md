@@ -1,6 +1,6 @@
 # Delegate
 
-The extension provides the `delegate` tool, Roles editor, model picker, job controls and usage reports. Start with the [project README](../README.md) for installation, roles and safety limits; see [migration notes](../MIGRATION.md) when upgrading.
+The extension provides the `delegate` and `delegate_stop` tools, Roles editor, model picker, job controls and usage reports. Start with the [project README](../README.md) for installation, roles and safety limits; see [migration notes](../MIGRATION.md) when upgrading.
 
 ## Configuration
 
@@ -156,7 +156,7 @@ In **Roles → Response schema**, paste a complete JSON Schema. Syntax and schem
 - **Shipped implement schema:** the `implement` role ships a structured report schema with `responseSchemaEnabled: false`, so it returns the Markdown checklist. Enable it with **Response schema enabled** in Roles or `{ "agents": { "implement": { "responseSchemaEnabled": true } } }`. An overlay that sets its own `responseSchema` without `responseSchemaEnabled` keeps that schema enabled.
 - **Schema support:** requires Pi 1.5.0+. Ajv uses strict draft-07 validation, all errors and standard `ajv-formats` formats, without coercion, defaults or property removal. Self-contained `$ref` references work; unresolved external references, async schemas and unsupported keywords/drafts are rejected. `false` rejects everything; use `null` to disable an inherited schema.
 - **Template:** the schema replaces template instructions while enabled, without deleting the saved template. The model must return one JSON value without fences or prose.
-- **Repairs:** validation runs before truncation/saving. Invalid or oversized output gets precise feedback in the same child session, with tools disabled and calls blocked; a tool call during repair fails the job. Repairs share the original time limit, capacity slot and usage accounting. Cancellation, provider errors and token-limit failures are not retried as format errors.
+- **Repairs:** validation runs before truncation. Invalid or oversized output gets precise feedback in the same child session, with tools disabled and calls blocked; a tool call during repair fails the job. Repairs share the original time limit, capacity slot and usage accounting. Cancellation, provider errors and token-limit failures are not retried as format errors.
 - **Result:** the parent independently checks the final response. Only the latest validated JSON is returned, including after a wrap request; earlier attempts remain in the native session.
 - **Failure:** exhausted repairs, missing settlement or JSON above `maxOutputBytes` fail with `response-format` and bounded diagnostics; truncated JSON is never returned as success.
 - **Snapshot:** schema, retry count and output limit are saved privately at acceptance in `response-format.json` beside the archived prompt.

@@ -76,7 +76,7 @@ test("scheduler capabilities are detached at admission and every snapshot, inclu
 	const work = new Promise<ChildResult>(resolve => { finish = resolve; });
 	const caps = describeCapabilities(recon);
 	try {
-		const job = scheduler.enqueue({ kind: "recon", model: "hosted/mock", local: false, task: "mock", timeoutMs: 1000,
+		const job = scheduler.enqueue({ kind: "recon", model: "hosted/mock", local: false, task: "mock",
 			capabilities: caps, run: async () => work });
 		caps.tools.length = 0; job.capabilities!.shellTools.length = 0;
 		assert.deepEqual(scheduler.get(job.id).capabilities, describeCapabilities(recon));

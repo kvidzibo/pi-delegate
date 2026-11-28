@@ -69,7 +69,7 @@ test("scheduler snapshots detach outcome evidence from runner results and observ
 	t.after(() => scheduler.shutdown());
 	let finish!: (result: ChildResult) => void;
 	const pending = new Promise<ChildResult>(resolve => { finish = resolve; });
-	const job = scheduler.enqueue({ kind: "recon", model: "hosted/mock", local: false, task: "Fake worker", timeoutMs: 1000, run: () => pending });
+	const job = scheduler.enqueue({ kind: "recon", model: "hosted/mock", local: false, task: "Fake worker", run: () => pending });
 	assert.equal(job.outcome?.responses, "pending");
 	const source: ChildResult = { text: "Reported success is not verification.", exitCode: 0, stderrTail: "", evidence: evidence() };
 	finish(source); const done = await scheduler.wait(job.id);

@@ -59,7 +59,7 @@ test("deadline termination holds the scheduler slot until the child really close
 	const child = start(t, { hardTimeoutMs: 20 });
 	const close = child.proc.close; child.proc.close = () => {};
 	const scheduler = new JobScheduler({ maxConcurrent: 1, maxLocalConcurrent: 1, maxQueued: 1 });
-	const base = { kind: "recon" as const, model: "test/model", local: true, task: "hung child", timeoutMs: 1000 };
+	const base = { kind: "recon" as const, model: "test/model", local: true, task: "hung child" };
 	const first = scheduler.enqueue({ ...base, run: () => child.pending });
 	const second = scheduler.enqueue({ ...base, run: async () => ({ text: "Next", exitCode: 0, stderrTail: "" }) });
 	try {

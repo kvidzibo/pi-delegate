@@ -33,7 +33,6 @@ export type JobHandle = {
 	model: string;
 	local: boolean;
 	task: string;
-	timeoutMs: number;
 };
 
 export type JobRun = (
@@ -91,7 +90,6 @@ export type EnqueueInput = {
 	speed?: string;
 	local: boolean;
 	task: string;
-	timeoutMs: number;
 	run: JobRun;
 	/** Rate meter already fed by the caller (the run archive), so cards and archives share one measurement. */
 	meter?: TgMeter;
@@ -104,7 +102,6 @@ export type EnqueueInput = {
 export type WaitInput = {
 	timeoutMs?: number;
 	signal?: AbortSignal;
-	onSnapshot?: (snap: JobSnapshot) => void;
 };
 
 export type SchedulerLimits = {
@@ -133,7 +130,6 @@ type InternalJob = {
 	speed?: string;
 	local: boolean;
 	task: string;
-	timeoutMs: number;
 	run?: JobRun;
 	status: JobStatus;
 	controller: AbortController;
@@ -253,7 +249,6 @@ export class JobScheduler {
 			speed: input.speed,
 			local: input.local,
 			task: input.task,
-			timeoutMs: input.timeoutMs,
 			run: input.run,
 			onComplete: input.onComplete,
 			status: "queued",
@@ -318,10 +313,7 @@ export class JobScheduler {
 		}
 		const job = this.find(id);
 		if (!job) throw new Error(`delegate refused: unknown jobId ${id}.`);
-		const peek = input.timeoutMs === 0;
-		const snap = this.snapshot(job);
-		this.safeSnapshot(input.onSnapshot, this.snapshot(job));
-		if (peek || this.terminal(job)) return snap;
+		if (this.terminal(job)) return this.snapshot(job);
 		return new Promise((resolve) => {
 			let settled = false;
 			let timer: ReturnType<typeof setTimeout> | undefined;
@@ -331,8 +323,7 @@ export class JobScheduler {
 				cleanup();
 				resolve(this.snapshot(job));
 			};
-			const onSnap = (next: JobSnapshot): void => {
-				this.safeSnapshot(input.onSnapshot, next);
+			const onSnap = (): void => {
 				if (this.terminal(job)) finish();
 			};
 			const onAbort = (): void => {
@@ -351,7 +342,7 @@ export class JobScheduler {
 				}
 				input.signal.addEventListener("abort", onAbort, { once: true });
 			}
-			if (input.timeoutMs !== undefined && input.timeoutMs > 0) {
+			if (input.timeoutMs !== undefined) {
 				timer = setTimeout(finish, input.timeoutMs);
 			}
 			if (this.terminal(job)) finish();
@@ -497,7 +488,6 @@ export class JobScheduler {
 			model: job.model,
 			local: job.local,
 			task: job.task,
-			timeoutMs: job.timeoutMs,
 		};
 	}
 
@@ -600,14 +590,6 @@ export class JobScheduler {
 		job.hook = pending;
 	}
 
-	private safeSnapshot(onSnapshot: ((snap: JobSnapshot) => void) | undefined, snap: JobSnapshot): void {
-		if (!onSnapshot) return;
-		try {
-			onSnapshot(snap);
-		} catch {
-			/* wait observers must not break collect */
-		}
-	}
 
 	private detachAbort(job: InternalJob): void {
 		if (!job.cancelAbort) return;

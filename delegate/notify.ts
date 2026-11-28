@@ -2,6 +2,7 @@ import { truncateOutput } from "../child-runtime/policy.ts";
 import { aliasForModel, REUSE_HINT, type ThemeFg } from "./display.ts";
 import { completionHookContent } from "./completion-hook.ts";
 import { outcomeContent } from "./outcomes.ts";
+import { isTerminal } from "./cards.ts";
 import type { JobSnapshot } from "./jobs.ts";
 
 export const NOTIFY_HOLD_MS = 200;
@@ -46,10 +47,6 @@ export function notifyPreview(
 	max = NOTIFY_PREVIEW_MAX,
 ): string {
 	return clipNotifyPreview(snap.answer || snap.stderrTail || snap.stopReason || "(no output)", max);
-}
-
-export function shouldConsume(snap: Pick<JobSnapshot, "status">): boolean {
-	return snap.status === "done" || snap.status === "failed";
 }
 
 function seconds(ms: number): string {
@@ -183,7 +180,7 @@ export class NotifyGate {
 	/** Call on every job change. Completion hooks finish after the job, so the result waits for them. */
 	observe(snap: JobSnapshot): void {
 		if (!snap.background || this.consumed.has(snap.id)) return;
-		if (!shouldConsume(snap)) {
+		if (!isTerminal(snap)) {
 			// Check-ins report child runtime: a queued job has none yet.
 			if (snap.status !== "running" || this.silent.has(snap.id) || !this.isLive()) return;
 			const armed = this.checkIns.get(snap.id);
@@ -235,7 +232,7 @@ export class NotifyGate {
 	private checkIn(id: string, wrapped: boolean): void {
 		this.checkIns.delete(id);
 		const snap = this.current(id);
-		if (!snap || shouldConsume(snap) || this.consumed.has(id) || !this.isLive()) return;
+		if (!snap || isTerminal(snap) || this.consumed.has(id) || !this.isLive()) return;
 		// A busy parent is not interrupted: look again once it may be idle.
 		if (this.busy()) {
 			this.checkIns.set(id, { wrapped, timer: this.timersApi.setTimeout(() => this.checkIn(id, wrapped), this.holdMs) });

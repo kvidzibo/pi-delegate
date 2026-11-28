@@ -9,7 +9,6 @@ import {
 	buildNotifyPayload,
 	notifyPreview,
 	paintNotify,
-	shouldConsume,
 } from "../notify.ts";
 
 function snap(over: Partial<JobSnapshot> = {}): JobSnapshot {
@@ -60,13 +59,6 @@ function fakeTimers(): {
 		},
 	};
 }
-
-test("shouldConsume only terminal snapshots", () => {
-	assert.equal(shouldConsume({ status: "queued" }), false);
-	assert.equal(shouldConsume({ status: "running" }), false);
-	assert.equal(shouldConsume({ status: "done" }), true);
-	assert.equal(shouldConsume({ status: "failed" }), true);
-});
 
 test("the notice carries the whole answer; preview truncates and success display is false", () => {
 	const long = "x".repeat(NOTIFY_PREVIEW_MAX + 20);

@@ -31,7 +31,7 @@ process.stdin.on('end', () => {
 	const spawn = (role: string, policy: AgentConfig = agent, runner: Parameters<typeof enqueueDelegate>[0]["childRunner"] = async () => ({ text: '{"answer":"done"}', exitCode: 0, stderrTail: "", stopReason: "stop" })) => enqueueDelegate({
 		scheduler, accounting, agent: policy,
 		identity: { kind: role, cwd: root, requestedModel: agent.model, thinking: agent.thinking, parentSessionId: "parent", toolCallId: role },
-		task: "Task data; never shell syntax", timeoutMs: 1000, background: true,
+		task: "Task data; never shell syntax", background: true,
 		config: { hardTimeoutMs: 0, maxOutputBytes: 4096 }, childRunner: runner,
 	});
 	const finishHook = async (id: string) => {
@@ -46,7 +46,7 @@ process.stdin.on('end', () => {
 	const entries = () => readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
 	// Queue a job and mutate its role afterwards: acceptance owns the hook and schema.
 	let release!: () => void;
-	const blocker = scheduler.enqueue({ kind: "blocker", model: "mock/one", local: false, task: "block", timeoutMs: 1000,
+	const blocker = scheduler.enqueue({ kind: "blocker", model: "mock/one", local: false, task: "block",
 		run: () => new Promise(resolve => { release = () => resolve({ text: "done", exitCode: 0, stderrTail: "" }); }) });
 	const accepted = structuredClone(agent);
 	const job = spawn("review", accepted);

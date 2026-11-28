@@ -10,7 +10,7 @@ After any update, finish outstanding jobs, then `/reload`. Keep `~/.pi/agent/del
 - **Results:** each finished child sends one message with its whole result, which resumes the parent in every mode. Print and JSON runs stay open until all children have reported. Idle parents also receive status check-ins for long-running children.
 - **Control:** the new `delegate_stop` tool takes `{ jobId, kill? }`: a wrap-up request by default, `kill: true` to stop the child. Allow it wherever tool lists name `delegate`.
 - **No saved responses:** the role setting `saveToFile` and the result field `responseFile` are removed, as is `paths.response` in the completion-hook payload. Hooks should read `response.text` or `response.json`.
-- **Settings:** `maxOutputBytes` now defaults to 32768 (was 65536). `saveToFile` and `checkIntervalMs` are ignored; remove them from `~/.pi/agent/delegate.json`.
+- **Settings:** `maxOutputBytes` now defaults to 32768 (was 65536). `saveToFile`, `checkIntervalMs` and `maxTimeoutMs` are ignored; remove them from `~/.pi/agent/delegate.json`.
 
 Earlier sessions still render their old job cards and receipts.
 

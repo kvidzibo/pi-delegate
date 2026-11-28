@@ -14,7 +14,7 @@ import {
 	knownKind,
 } from "./display.ts";
 import { JobScheduler, parseDelegateCall, parseStopCall, type JobSnapshot } from "./jobs.ts";
-import { NOTIFY_CUSTOM_TYPE, NotifyGate, buildNotifyPayload, shouldConsume, statusText, type NotifyDetails, type NotifyPayload } from "./notify.ts";
+import { NOTIFY_CUSTOM_TYPE, NotifyGate, buildNotifyPayload, statusText, type NotifyDetails, type NotifyPayload } from "./notify.ts";
 import { runChild } from "./spawn.ts";
 import { agentPrompt, enqueueDelegate, signedInSpeed } from "./service.ts";
 import { Accounting } from "./accounting.ts";
@@ -114,8 +114,6 @@ function detailsFromSnap(snap: JobSnapshot, extra: Record<string, unknown> = {})
 	if (snap.stopReason) details.stopReason = snap.stopReason;
 	if (snap.stderrTail) details.stderrTail = snap.stderrTail;
 	if (snap.answer) details.answer = snap.answer;
-	details.terminal = snap.status === "done" || snap.status === "failed";
-	if (snap.quietForMs !== undefined) details.quietForMs = snap.quietForMs;
 	if (snap.cancellationRequested) details.cancellationRequested = true;
 	if (snap.wrapped) details.wrapped = true;
 	if (snap.finalization) details.finalization = copyFinalizationProgress(snap.finalization);
@@ -143,7 +141,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	const origins = new Map<string, string>();
 	const uiDetails = (snap: JobSnapshot, extra: CardDetails = {}): CardDetails => detailsFromSnap(snap, {
 		originToolCallId: snap.archive ? origins.get(snap.archive.runId) : undefined,
-		background: snap.background, callType: "spawn", ...extra,
+		callType: "spawn", ...extra,
 		...((snap.status === "done" || snap.status === "failed") ? { durationMs: accounting.durationMs(snap.archive?.runId) } : {}),
 	});
 	const updateCard = (snap: JobSnapshot): void => {
@@ -335,7 +333,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		const agent = signedInSpeed(ctx.modelRegistry, model, input.agent);
 		signal?.throwIfAborted();
 		const accepted = enqueueDelegate({
-			scheduler, accounting, agent, task: input.task, config, childRunner, background: false, timeoutMs, signal,
+			scheduler, accounting, agent, task: input.task, config, childRunner, background: false, signal,
 			identity: {
 				parentSessionId: ctx.sessionManager.getSessionId(), parentSessionFile: ctx.sessionManager.getSessionFile(),
 				toolCallId: input.origin, kind, cwd: ctx.cwd, requestedModel: model, thinking: agent.thinking,
@@ -476,7 +474,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				try {
 					onUpdate?.({
 						content: [{ type: "text" as const, text: delegateTargetLine(kind, resolved.model) }, ...capabilityContent(capabilities)],
-						details: { kind, model: resolved.model, reasoning: resolved.agent.thinking, ...speedDetail(resolved.model, agent.speed), task: parsed.task, pending: true, background: true, capabilities: copyCapabilities(capabilities) },
+						details: { kind, model: resolved.model, reasoning: resolved.agent.thinking, ...speedDetail(resolved.model, agent.speed), task: parsed.task, capabilities: copyCapabilities(capabilities) },
 					});
 				} catch { /* Progress observers must never change job acceptance or outcomes. */ }
 
@@ -500,7 +498,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 						toolCallId, kind, cwd, requestedModel: resolved.model, thinking: resolved.agent.thinking,
 						savings: savingsInfo.snapshot, savingsUnavailable: savingsInfo.reason,
 					},
-					timeoutMs: config.defaultTimeoutMs, background: true, config, childRunner,
+					background: true, config, childRunner,
 					onAccepted: archive => {
 						origins.set(archive.data.runId, toolCallId);
 						cards.begin(toolCallId, { kind, model: resolved.model, reasoning: resolved.agent.thinking, ...speedDetail(resolved.model, agent.speed), task: parsed.task, status: "queued", capabilities: copyCapabilities(capabilities) });
@@ -508,7 +506,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				});
 				updateCard(snap);
 				// A job that ended before it started reports here, with its final hook status, never in a second message.
-				if (shouldConsume(snap)) {
+				if (isTerminal(snap)) {
 					gate.consume(snap.id);
 					await scheduler.hookSettled(snap.id);
 					snap = scheduler.get(snap.id);
@@ -516,7 +514,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 						details: uiDetails(snap, { exitCode: snap.exitCode ?? (snap.failed ? 1 : 0), answer: statusText(snap) }) });
 				}
 				return formatOutput({ text: statusText(snap), failed: false, kind: snap.kind, model: snap.model,
-					details: uiDetails(snap, { background: true, pending: true }) });
+					details: uiDetails(snap) });
 			} catch (error) {
 				cards.forget(toolCallId);
 				const message = error instanceof Error ? error.message : String(error);
@@ -555,7 +553,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				else scheduler.wrap(jobId);
 				// A kill reports here once the child is gone; a wrap-up reports through the completion message unless the job already ended.
 				let snap = kill ? await scheduler.wait(jobId, { signal }) : scheduler.get(jobId);
-				const pending = !shouldConsume(snap);
+				const pending = !isTerminal(snap);
 				if (!pending) {
 					gate.consume(snap.id);
 					// This is the job's only report: include the final completion-hook status.
@@ -565,7 +563,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				updateCard(snap);
 				const text = pending ? statusText(snap) : buildNotifyPayload(snap, config.maxOutputBytes).content;
 				return formatOutput({ text, failed: !pending && snap.failed, kind: snap.kind, model: snap.model,
-					details: uiDetails(snap, { callType: "collect", operation: kill ? "cancel" : "wrap", background: true, pending, answer: pending ? snap.answer : statusText(snap) }) });
+					details: uiDetails(snap, { callType: "collect", operation: kill ? "cancel" : "wrap", answer: pending ? snap.answer : statusText(snap) }) });
 			} catch (error) {
 				return errorResult(error instanceof Error ? error.message : String(error));
 			}

@@ -71,7 +71,6 @@ export interface DelegateConfig {
 	maxLocalConcurrent: number;
 	maxQueued: number;
 	defaultTimeoutMs: number;
-	maxTimeoutMs: number;
 	hardTimeoutMs: number;
 	maxOutputBytes: number;
 	agents: Record<Kind, AgentConfig>;
@@ -200,7 +199,7 @@ function collectConfigErrors(parsed: Record<string, unknown>): string[] {
 	if (!Number.isInteger(parsed.maxQueued) || (parsed.maxQueued as number) < 1) {
 		errors.push("maxQueued (integer >= 1)");
 	}
-	for (const key of ["defaultTimeoutMs", "maxTimeoutMs", "hardTimeoutMs"] as const) {
+	for (const key of ["defaultTimeoutMs", "hardTimeoutMs"] as const) {
 		if (!Number.isSafeInteger(parsed[key]) || (parsed[key] as number) > MAX_TIMER_MS) {
 			errors.push(`${key} (integer <= ${MAX_TIMER_MS})`);
 		}
@@ -210,12 +209,8 @@ function collectConfigErrors(parsed: Record<string, unknown>): string[] {
 	}
 	if (errors.length === 0) {
 		const defaultTimeoutMs = parsed.defaultTimeoutMs as number;
-		const maxTimeoutMs = parsed.maxTimeoutMs as number;
 		const hardTimeoutMs = parsed.hardTimeoutMs as number;
-		if (maxTimeoutMs < 1000) errors.push("maxTimeoutMs (>= 1000)");
-		if (defaultTimeoutMs < 1000 || defaultTimeoutMs > maxTimeoutMs) {
-			errors.push("defaultTimeoutMs (in [1000, maxTimeoutMs])");
-		}
+		if (defaultTimeoutMs < 1000) errors.push("defaultTimeoutMs (>= 1000)");
 		if (hardTimeoutMs !== 0 && hardTimeoutMs < 1000) {
 			errors.push("hardTimeoutMs (0 or >= 1000)");
 		}
@@ -274,7 +269,6 @@ export function parseDelegateConfig(value: unknown, path: string): DelegateConfi
 		maxLocalConcurrent: parsed.maxLocalConcurrent as number,
 		maxQueued: parsed.maxQueued as number,
 		defaultTimeoutMs: parsed.defaultTimeoutMs as number,
-		maxTimeoutMs: parsed.maxTimeoutMs as number,
 		hardTimeoutMs: parsed.hardTimeoutMs as number,
 		maxOutputBytes: parsed.maxOutputBytes as number,
 		agents,
@@ -333,7 +327,6 @@ export function mergeDelegateConfig(base: DelegateConfig, overlay: unknown, path
 		maxLocalConcurrent: extra.maxLocalConcurrent ?? base.maxLocalConcurrent,
 		maxQueued: extra.maxQueued ?? base.maxQueued,
 		defaultTimeoutMs: extra.defaultTimeoutMs ?? base.defaultTimeoutMs,
-		maxTimeoutMs: extra.maxTimeoutMs ?? base.maxTimeoutMs,
 		hardTimeoutMs: extra.hardTimeoutMs ?? base.hardTimeoutMs,
 		maxOutputBytes: extra.maxOutputBytes ?? base.maxOutputBytes,
 		agents: { ...base.agents },

@@ -50,7 +50,7 @@ test("shutdown and queued cancellation archive exactly once without background c
 	const scheduler = new JobScheduler({ maxConcurrent: 1, maxLocalConcurrent: 1, maxQueued: 4, onSettled: (s) => accounting.terminal(s.archive?.runId, s.id, { status: s.failed ? "failed" : "done", stopReason: s.stopReason, exitCode: s.exitCode }) });
 	for (let i = 0; i < 2; i++) {
 		const run = accounting.create(identity, "task", prompt);
-		scheduler.enqueue({ archive: { runId: run.data.runId, sessionFile: run.paths.session }, kind: "recon", model: identity.requestedModel, local: true, task: "task", timeoutMs: 1000,
+		scheduler.enqueue({ archive: { runId: run.data.runId, sessionFile: run.paths.session }, kind: "recon", model: identity.requestedModel, local: true, task: "task",
 			run: (job, signal) => accounting.run(run, job.id, async () => new Promise((resolve) => {
 				const finish = () => resolve({ text: "cancelled", exitCode: 143, stderrTail: "", stopReason: "aborted" });
 				if (signal.aborted) finish(); else signal.addEventListener("abort", finish, { once: true });
@@ -104,11 +104,11 @@ test("queued recording failures are attached before terminal wait/collect snapsh
 		onSettled: (s) => accounting.terminal(s.archive?.runId, s.id, { status: s.failed ? "failed" : "done", stopReason: s.stopReason, exitCode: s.exitCode }),
 	});
 	let release!: () => void;
-	const blocking = scheduler.enqueue({ kind: "recon", model: identity.requestedModel, local: true, task: "block", timeoutMs: 1000,
+	const blocking = scheduler.enqueue({ kind: "recon", model: identity.requestedModel, local: true, task: "block",
 		run: () => new Promise((resolve) => { release = () => resolve({ text: "done", exitCode: 0, stderrTail: "", stopReason: "stop" }); }),
 	});
 	const run = accounting.create(identity, "task", prompt);
-	const queued = scheduler.enqueue({ archive: { runId: run.data.runId, sessionFile: run.paths.session }, kind: "recon", model: identity.requestedModel, local: true, task: "task", timeoutMs: 1000, run: async () => { throw new Error("must stay queued"); } });
+	const queued = scheduler.enqueue({ archive: { runId: run.data.runId, sessionFile: run.paths.session }, kind: "recon", model: identity.requestedModel, local: true, task: "task", run: async () => { throw new Error("must stay queued"); } });
 	mkdirSync(join(root, "usage.jsonl")); scheduler.cancel(queued.id);
 	assert.match(scheduler.get(queued.id).recordingError!, /recording incomplete/);
 	assert.match((await scheduler.wait(queued.id)).recordingError!, /recording incomplete/);
@@ -120,7 +120,7 @@ test("rejection cancellation cause agrees with scheduler and archive, and is lat
 	const scheduler = new JobScheduler({ maxConcurrent: 1, maxLocalConcurrent: 1, maxQueued: 2, onSettled: (s) => accounting.terminal(s.archive?.runId, s.id, { status: s.failed ? "failed" : "done", stopReason: s.stopReason, exitCode: s.exitCode }) });
 	const run = accounting.create(identity, "task", prompt);
 	const controller = new AbortController();
-	const first = scheduler.enqueue({ archive: { runId: run.data.runId, sessionFile: run.paths.session }, kind: "recon", model: identity.requestedModel, local: true, task: "task", timeoutMs: 1000, cancelOnAbort: controller.signal,
+	const first = scheduler.enqueue({ archive: { runId: run.data.runId, sessionFile: run.paths.session }, kind: "recon", model: identity.requestedModel, local: true, task: "task", cancelOnAbort: controller.signal,
 		run: (job, signal) => accounting.run(run, job.id, async () => { controller.abort(); throw new Error("runner rejected"); }, signal),
 	});
 	const snapshot = await scheduler.wait(first.id);
@@ -139,7 +139,7 @@ test("rejection cancellation cause agrees with scheduler and archive, and is lat
 	const gate = new Promise<void>((resolve) => { release = resolve; });
 	late.finish = async (outcome) => { entered(); await gate; await originalFinish(outcome); };
 	const abort = new AbortController();
-	const second = scheduler.enqueue({ kind: "recon", model: identity.requestedModel, local: true, task: "late abort", timeoutMs: 1000,
+	const second = scheduler.enqueue({ kind: "recon", model: identity.requestedModel, local: true, task: "late abort",
 		cancelOnAbort: abort.signal, run: (job, signal) => accounting.run(late, job.id, async () => { throw new Error("earlier error"); }, signal),
 	});
 	await reached; abort.abort(); release();
