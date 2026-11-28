@@ -45,7 +45,6 @@ Every delegate runs in the background: the tool returns a job ID at once, and th
 | `/pi-delegate roles` | Edit or add roles: enablement, model, reasoning, speed, tools, extensions, prompt and response settings |
 | `/pi-delegate models` | Model-first picker, then reasoning |
 | `/pi-delegate jobs` | Active and queued jobs with full tasks |
-| `/pi-delegate stats [session\|today\|all\|rebuild]` | Recorded usage |
 | `/pi-delegate summary` | Print a table of this session's delegate runs |
 | `/pi-delegate checkpoints` | Opt-in periodic advice during main-agent work |
 

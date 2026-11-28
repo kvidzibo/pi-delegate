@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { ArchivedRun, archiveRoot, loadRuns, type RunIdentity } from "../archive.ts";
 import { totalTokens } from "../usage.ts";
-import { statsReport } from "../stats.ts";
 
 const identity: RunIdentity = { parentSessionId: "parent", parentSessionFile: "/parent.jsonl", toolCallId: "tool-call", kind: "recon", cwd: "/tmp", requestedModel: "local-qwen38/qwen38-q4km", thinking: "off", tools: ["read"] };
 const used = { input: 100, output: 20, cacheRead: 0, cacheWrite: 0 };
@@ -49,7 +48,7 @@ test("private native sessions, tasks, and prompts are retained after completion;
 	assert.equal((await loadRuns(root)).runs[0].usage.local.total, 120);
 });
 
-test("retired docs runs retain native evidence and usage across reload and rebuild", async t => {
+test("retired docs runs retain native evidence and usage across reload", async t => {
 	const { root, run } = setup(t);
 	run.start("d0001"); assistant(run); run.observe({ type: "agent_settled" });
 	await run.finish({ status: "done", stopReason: "stop", exitCode: 0 });
@@ -57,18 +56,16 @@ test("retired docs runs retain native evidence and usage across reload and rebui
 	const source = JSON.stringify(metadata);
 	writeFileSync(run.paths.metadata, source);
 	const native = readFileSync(run.paths.session, "utf8");
-	for (const rebuild of [false, true]) {
-		const restored = await loadRuns(root, { rebuild });
-		assert.deepEqual(restored.warnings, []);
-		assert.equal(restored.runs.length, 1);
-		assert.equal(restored.runs[0].kind, "docs");
-		assert.equal(totalTokens(restored.runs[0].usage), 120);
-	}
+	const restored = await loadRuns(root);
+	assert.deepEqual(restored.warnings, []);
+	assert.equal(restored.runs.length, 1);
+	assert.equal(restored.runs[0].kind, "docs");
+	assert.equal(totalTokens(restored.runs[0].usage), 120);
 	assert.equal(readFileSync(run.paths.metadata, "utf8"), source);
 	assert.equal(readFileSync(run.paths.session, "utf8"), native);
 });
 
-test("context refusal progress survives archive reload and rebuild without rewriting native evidence", async t => {
+test("context refusal progress survives archive reload without rewriting native evidence", async t => {
 	const { root, run } = setup(t); run.start("d0001"); assistant(run);
 	const native = readFileSync(run.paths.session, "utf8");
 	const finalization = { phase: "answering" as const, reason: "context_budget" as const, activeTools: 0,
@@ -76,11 +73,9 @@ test("context refusal progress survives archive reload and rebuild without rewri
 	run.observe({ type: "delegate_finalization", state: finalization });
 	await run.finish({ status: "failed", stopReason: "context_budget", exitCode: 79, finalization });
 	finalization.headroom.detail = "mutated caller data";
-	for (const rebuild of [false, true]) {
-		const restored = (await loadRuns(root, { rebuild })).runs[0];
-		assert.equal(restored.stopReason, "context_budget");
-		assert.equal(restored.finalization?.headroom?.detail, "Non-tool context cannot fit.");
-	}
+	const restored = (await loadRuns(root)).runs[0];
+	assert.equal(restored.stopReason, "context_budget");
+	assert.equal(restored.finalization?.headroom?.detail, "Non-tool context cannot fit.");
 	assert.equal(readFileSync(run.paths.session, "utf8"), native);
 });
 
@@ -93,7 +88,7 @@ test("queued cancellation has a durable record and known zero usage without pret
 	assert.equal((await loadRuns(root)).runs[0].status, "failed");
 });
 
-test("abandoned queued metadata is unfinished, including rebuild, without claiming the owner died", async (t) => {
+test("abandoned queued metadata is unfinished, without claiming the owner died", async (t) => {
 	const { root, run } = setup(t);
 	const before = readFileSync(run.paths.metadata, "utf8");
 	const active = await loadRuns(root, { activeIds: new Set([run.data.runId]) });
@@ -101,9 +96,6 @@ test("abandoned queued metadata is unfinished, including rebuild, without claimi
 	const restored = await loadRuns(root);
 	assert.equal(restored.runs[0].status, "queued");
 	assert.equal(restored.runs[0].usage.incomplete, true);
-	const rebuilt = await loadRuns(root, { rebuild: true });
-	assert.equal(rebuilt.runs[0].usage.incomplete, true);
-	assert.equal(JSON.parse(readFileSync(join(root, "usage.jsonl"), "utf8").trim()).usage.incomplete, true);
 	assert.equal(readFileSync(run.paths.metadata, "utf8"), before);
 });
 
@@ -115,9 +107,9 @@ test("failed and cancelled runs retain known usage and mark missing tail incompl
 	await run.finish({ status: "failed", stopReason: "aborted", exitCode: 143 });
 	assert.equal(totalTokens(run.data.usage), 272);
 	assert.equal(run.data.usage.incomplete, true);
-	const rebuilt = await loadRuns(root, { rebuild: true });
-	assert.equal(totalTokens(rebuilt.runs[0].usage), 272);
-	assert.equal(rebuilt.runs[0].usage.incomplete, true);
+	const reloaded = await loadRuns(root);
+	assert.equal(totalTokens(reloaded.runs[0].usage), 272);
+	assert.equal(reloaded.runs[0].usage.incomplete, true);
 });
 
 test("restart recovery reads the native tail left by a crashed parent without deleting or rewriting anything", async (t) => {
@@ -132,15 +124,16 @@ test("restart recovery reads the native tail left by a crashed parent without de
 	assert.equal(readFileSync(run.paths.metadata, "utf8"), before);
 });
 
-test("rebuild is idempotent for reports, appends exports, and retains arbitrarily old archives", async (t) => {
+test("reload is idempotent, never appends exports, and retains arbitrarily old archives", async (t) => {
 	const { root, run } = setup(t);
 	run.start("d0001"); assistant(run); run.observe({ type: "agent_settled" }); await run.finish({ status: "done" });
 	const metadata = JSON.parse(readFileSync(run.paths.metadata, "utf8")); metadata.createdAt = "1999-01-01T00:00:00.000Z";
 	writeFileSync(run.paths.metadata, JSON.stringify(metadata));
-	const one = await loadRuns(root, { rebuild: true }); const two = await loadRuns(root, { rebuild: true });
+	const ledger = readFileSync(join(root, "usage.jsonl"), "utf8");
+	const one = await loadRuns(root); const two = await loadRuns(root);
 	assert.deepEqual(one.runs, two.runs);
 	assert.equal(readdirSync(join(root, "runs")).length, 1);
-	assert.equal(readFileSync(join(root, "usage.jsonl"), "utf8").trim().split("\n").length, 3);
+	assert.equal(readFileSync(join(root, "usage.jsonl"), "utf8"), ledger);
 });
 
 test("missing summary can be reconstructed from native sessions without modifying the archive", async (t) => {
@@ -148,17 +141,18 @@ test("missing summary can be reconstructed from native sessions without modifyin
 	run.start("d0001"); assistant(run); run.observe({ type: "agent_settled" }); await run.finish({ status: "done" });
 	const metadata = JSON.parse(readFileSync(run.paths.metadata, "utf8")); delete metadata.usage;
 	writeFileSync(run.paths.metadata, JSON.stringify(metadata));
-	const recovered = await loadRuns(root, { rebuild: true });
+	const source = readFileSync(run.paths.metadata, "utf8");
+	const recovered = await loadRuns(root);
 	assert.equal(recovered.warnings.length, 0);
 	assert.equal(totalTokens(recovered.runs[0].usage), 120);
-	assert.equal(totalTokens((await loadRuns(root)).runs[0].usage), 120);
+	assert.equal(readFileSync(run.paths.metadata, "utf8"), source);
 });
 
-test("one rebuild isolates a torn ledger tail and restores every finalized export row", async (t) => {
+test("the next export row is isolated from a torn ledger tail", async (t) => {
 	const { root, run } = setup(t);
-	run.start("d0001"); assistant(run); run.observe({ type: "agent_settled" }); await run.finish({ status: "done" });
-	writeFileSync(join(root, "usage.jsonl"), '{"torn":');
-	await loadRuns(root, { rebuild: true });
+	run.start("d0001"); assistant(run); run.observe({ type: "agent_settled" });
+	writeFileSync(join(root, "usage.jsonl"), '{"torn":', { mode: 0o600 });
+	await run.finish({ status: "done" });
 	const rows = readFileSync(join(root, "usage.jsonl"), "utf8").split("\n").flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
 	assert.equal(rows.length, 1);
 	assert.equal(rows[0].runId, run.data.runId);
@@ -222,5 +216,4 @@ test("finished runs archive their average generation rate for stats", async (t) 
 	assert.equal(run.data.tg, 20, "usage output 20 over 1s of streaming");
 	const [loaded] = (await loadRuns(root)).runs;
 	assert.equal(loaded.tg, 20);
-	assert.match(statsReport([loaded], root, "session"), /d0001 recon \S+ done 120 tokens ~tg 20\.0\/s/);
 });

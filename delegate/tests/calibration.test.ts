@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { estimateRequest, fingerprint, keyId, loadSavingsSnapshot, priceTokens, snapshotPricing, validProfile, validSnapshot } from "../calibration.ts";
 import { UsageMeter, sessionUsage, validUsage } from "../usage.ts";
 import { ArchivedRun, loadRuns } from "../archive.ts";
-import { infobar, savingsTotals, statsReport } from "../stats.ts";
+import { infobar, savingsTotals } from "../stats.ts";
 import { loadDelegateConfig, mergeDelegateConfig } from "../config.ts";
 import { key, pricing, savings, tokens } from "./calibration-fixtures.ts";
 
@@ -80,7 +80,7 @@ test("missing final usage keeps observed partial estimate but cannot earn comple
 	assert.equal(after.estimate!.unpriced, 1); assert.equal(after.incomplete, true);
 });
 
-test("native reconstruction and archive reload/rebuild preserve captured prices, never backfill legacy runs", async t => {
+test("native reconstruction and archive reload preserve captured prices, never backfill legacy runs", async t => {
 	const dir = temp(t), prompt = "prompt";
 	const archive = new ArchivedRun(dir, { parentSessionId: "p", toolCallId: "t", kind: "recon", cwd: dir,
 		requestedModel: key.localModel, thinking: "off", tools: ["read"], savings: savings() }, "task", prompt);
@@ -91,9 +91,8 @@ test("native reconstruction and archive reload/rebuild preserve captured prices,
 	assert.equal(archive.data.usage.estimate?.usd, 0.00021);
 	const before = infobar([archive.data]); assert.match(before, /^⑂ \S+\|100%\|~<\$0.001$/);
 	assert.equal(infobar([{ ...archive.data, usage: { ...archive.data.usage, estimate: { ...archive.data.usage.estimate!, usd: 0 } } }]).split("|").length, 2, "zero savings omit the amount and separator");
-	const runs = (await loadRuns(dir, { rebuild: true })).runs;
+	const runs = (await loadRuns(dir)).runs;
 	assert.equal(infobar(runs), before); assert.equal(savingsTotals([...runs, ...runs]).priced, 1);
-	assert.ok(statsReport(runs, dir, "all").includes("Prompt/output ratios 0.500/0.500"));
 	const saved = JSON.parse(readFileSync(archive.paths.metadata, "utf8"));
 	delete saved.savings; writeFileSync(archive.paths.metadata, JSON.stringify(saved));
 	assert.equal((await loadRuns(dir)).runs[0].usage.estimate, undefined);
@@ -109,7 +108,7 @@ test("native reconstruction and archive reload/rebuild preserve captured prices,
 });
 
 for (const delivery of ["progress", "result"] as const) {
-	test(`guarded execution invalidates legacy calibration via ${delivery}, including archive rebuild`, async t => {
+	test(`guarded execution invalidates legacy calibration via ${delivery}, including archive reload`, async t => {
 		const dir = temp(t), prompt = "prompt";
 		const archive = new ArchivedRun(dir, { parentSessionId: "p", toolCallId: "t", kind: "recon", cwd: dir,
 			requestedModel: key.localModel, thinking: "off", tools: ["read"], savings: savings() }, "task", prompt);
@@ -130,7 +129,7 @@ for (const delivery of ["progress", "result"] as const) {
 		// Even a stale/hand-edited saved pricing snapshot must not be reused for guarded metadata.
 		const saved = JSON.parse(readFileSync(archive.paths.metadata, "utf8")); saved.savings = savings();
 		writeFileSync(archive.paths.metadata, JSON.stringify(saved));
-		const loaded = (await loadRuns(dir, { rebuild: true })).runs[0];
+		const loaded = (await loadRuns(dir)).runs[0];
 		assert.deepEqual(loaded.finalization, finalization); assert.equal(loaded.usage.estimate, undefined);
 		assert.equal(loaded.savings, undefined); assert.equal(savingsTotals([loaded]).priced, 0);
 	});

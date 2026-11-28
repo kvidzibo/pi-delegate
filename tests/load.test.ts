@@ -61,7 +61,7 @@ test("package reload restores one copy of each delegate tool through the real se
 
 test("calibrated pricing resolves in the real factory and restores snapshots", async () => {
 	assert.deepEqual((await runPiProbe("delegate-savings-probe")).result, {
-		calibrated: true, snapshot: true, rebuild: true, noModelCalls: true,
+		calibrated: true, snapshot: true, noModelCalls: true,
 	});
 });
 
@@ -93,7 +93,7 @@ test("all delegate result paths preserve results, headless holds, parent interru
 
 test("jobs and stats overlays browse full details and handle scope loading safely", async () => {
 	assert.deepEqual((await runPiProbe("delegate-ux-probe")).result, {
-		jobs: true, navigation: true, scopes: true, staleLoads: true, retry: true, disposal: true, noModelCalls: true,
+		jobs: true, navigation: true, disposal: true, noModelCalls: true,
 	});
 });
 

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { test, type TestContext } from "node:test";
 import { Accounting } from "../accounting.ts";
 import { JobScheduler } from "../jobs.ts";
-import { infobar, inScope, latestRuns, statsReport } from "../stats.ts";
+import { infobar, latestRuns } from "../stats.ts";
 import type { RunIdentity } from "../archive.ts";
 
 const identity: RunIdentity = { parentSessionId: "parent-a", toolCallId: "call", kind: "recon", cwd: "/tmp", requestedModel: "local-qwen38/qwen38-q4km", thinking: "off", tools: ["read"] };
@@ -40,7 +40,7 @@ test("session infobar updates live, counts final usage once, survives resume, re
 	const resumed = new Accounting(root);
 	await resumed.activate("parent-a", ui); assert.equal(statuses.at(-1), "⑂ 120|100%");
 	await resumed.activate("parent-b", ui); assert.equal(statuses.at(-1), undefined, "zero totals remove the previously visible status slot");
-	await resumed.activate("parent-a", ui); assert.match(await resumed.report("session", "parent-a"), /Delegated: 120 tokens/);
+	await resumed.activate("parent-a", ui); assert.equal(statuses.at(-1), "⑂ 120|100%");
 	resumed.close();
 });
 
@@ -61,11 +61,11 @@ test("shutdown and queued cancellation archive exactly once without background c
 	const rows = readFileSync(join(root, "usage.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 	assert.equal(rows.length, 2); assert.equal(rows.filter((r) => r.startedAt).length, 1);
 	assert.equal(rows.every((r) => r.status === "failed"), true);
-	assert.match(await accounting.report("session", "parent-a"), /Runs: 2; done 0; failed 2/);
+	assert.deepEqual((await accounting.summary("parent-a")).rows.map(row => row.status), ["failed", "failed"]);
 	accounting.close();
 });
 
-test("warning attribution keeps other sessions out; unknown archive health is distinct from partial usage", async (t) => {
+test("unreadable archives stay out of the footer and count in the summary only when they may hide this session", async (t) => {
 	const { root, prompt, ui, statuses, accounting } = setup(t);
 	const other = accounting.create({ ...identity, parentSessionId: "other-parent" }, "task", prompt);
 	accounting.terminal(other.data.runId, "d0001", { status: "failed", stopReason: "aborted" });
@@ -73,15 +73,11 @@ test("warning attribution keeps other sessions out; unknown archive health is di
 	writeFileSync(other.paths.metadata, JSON.stringify(metadata));
 	const reader = new Accounting(root); await reader.activate("parent-a", ui);
 	assert.equal(statuses.at(-1), undefined);
-	assert.equal((await reader.report("session", "parent-a")).includes(other.data.runId), false);
-	assert.ok((await reader.report("all", "parent-a")).includes(other.data.runId));
+	assert.equal((await reader.summary("parent-a")).warnings, undefined, "another session's broken record is not this session's gap");
 	writeFileSync(other.paths.metadata, "not json");
 	await reader.activate("parent-a", ui);
 	assert.equal(statuses.at(-1), undefined);
-	const scoped = await reader.report("session", "parent-a");
-	assert.ok(scoped.includes("cannot be attributed")); assert.equal(scoped.includes(other.data.runId), false);
-	metadata.createdAt = "not-a-date"; writeFileSync(other.paths.metadata, JSON.stringify(metadata));
-	assert.ok((await reader.report("today", "parent-a")).includes("cannot be attributed"));
+	assert.equal((await reader.summary("parent-a")).warnings, 1, "an unattributable record may hide this session's runs");
 	reader.close(); accounting.close();
 });
 
@@ -160,15 +156,10 @@ test("UI errors cannot turn successful work into failure or strand accounting", 
 	accounting.close();
 });
 
-test("session/day/all filters, honest savings label, distinct local/hosted and terminal-safe reporting", async (t) => {
-	const { accounting, prompt, root } = setup(t);
+test("footer counts each run once, keeps diagnostics out and separates local from hosted", async (t) => {
+	const { accounting, prompt } = setup(t);
 	const archive = accounting.create(identity, "task", prompt);
 	const run = archive.data;
-	run.createdAt = new Date(2026, 8, 5, 10).toISOString();
-	assert.equal(inScope(run, "session", "parent-a"), true); assert.equal(inScope(run, "session", "parent-b"), false);
-	assert.equal(inScope(run, "today", "x", new Date(2026, 8, 5, 20)), true);
-	assert.equal(inScope(run, "today", "x", new Date(2026, 8, 6, 1)), false);
-	assert.equal(inScope(run, "all", "x"), true);
 	run.status = "done";
 	run.usage.local = { input: 100, output: 10, cacheRead: 5, cacheWrite: 0, total: 115 };
 	run.usage.hosted = { input: 200, output: 20, cacheRead: 0, cacheWrite: 0, total: 220 };
@@ -177,12 +168,8 @@ test("session/day/all filters, honest savings label, distinct local/hosted and t
 	assert.equal(infobar([{ ...run, usage: { ...run.usage, local: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }]), "⑂ 220", "hosted-only usage omits local count and separator");
 	assert.equal(infobar([{ ...run, usage: { ...run.usage, local: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, total: 1 } } }]), "⑂ 221|<1%", "tiny positive local share does not appear as zero");
 	const terminal = { ...run, revision: 10, status: "done" as const };
-	const staleRebuild = { ...run, revision: 2, status: "running" as const };
-	assert.deepEqual(latestRuns([terminal, staleRebuild]), [terminal], "late rebuild rows must not regress a finalized export");
-	run.actualModel = "model\x1b[31m\nspoof";
-	const report = statsReport([run], root, "session");
-	assert.ok(report.includes("Saved: unavailable")); assert.ok(!report.includes("\x1b"));
-	assert.ok(report.includes("Local: 115")); assert.ok(report.includes("Hosted: 220"));
+	const stale = { ...run, revision: 2, status: "running" as const };
+	assert.deepEqual(latestRuns([terminal, stale]), [terminal], "an older revision must not regress a finalized record");
 	accounting.terminal(run.runId, "d0001", { status: "failed", stopReason: "aborted" });
 	accounting.close();
 });

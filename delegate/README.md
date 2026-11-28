@@ -120,7 +120,7 @@ The advisor role is not shipped: create it in **Roles** first. It must be enable
 - **Failure:** missing, disabled or incompatible roles and advisor failures produce an unavailable message, and normal work continues. Checks wait up to `defaultTimeoutMs` including queue time, then request cancellation. There is no retry.
 - **Lifecycle:** the counter resets when the main agent settles and follows the active session branch across reload/resume. An interrupted check is not replayed. Parent cancellation/shutdown cancels the advisor. Child agents never run checkpoints.
 
-Active checks appear in Jobs; usage is included in Stats.
+Active checks appear in Jobs; usage is included in the footer and Summary.
 
 ## Response templates
 
@@ -274,7 +274,7 @@ Compact cards and receipts read `d0001 · implement · ● Running · Luna · hi
 - **Finished cards** keep the recorded duration and say `needs validation`: the parent must check the result. Finished and cancelled cards are neutral; failures are red. Failed/cancelled rows show the task and last recorded tool.
 - **Previews:** tasks wrap to two lines with an ellipsis; clipped results show the hidden line count. 
 - **Timing:** completed results expose `durationMs` and a readable `Duration` (for example `4m 36s`), matching the archived `metadata.json`. It excludes queue wait and is zero if cancelled before starting; use archived timing when a result is unavailable.
-- **Generation rate:** running cards show an approximate `~tg 42.0/s`; finished headers and stats show the run average. Local models are timed from the first generated token. Hosted models are timed from the start of each reply, which includes network and prompt-processing time, so treat the rate as a lower bound; it stays low during hidden reasoning.
+- **Generation rate:** running cards show an approximate `~tg 42.0/s`; finished headers show the run average. Local models are timed from the first generated token. Hosted models are timed from the start of each reply, which includes network and prompt-processing time, so treat the rate as a lower bound; it stays low during hidden reasoning.
 - **Check reuse:** successful results from jobs accepted with `write`, `edit` or wildcard tools include a separate block with the conditions for reusing a slow check the child reports as passed.
 - **Receipts:** returned answers are capped at `maxOutputBytes`; a truncated result names the native session to inspect. Capability receipts describe configured tools, not verified availability or sandboxing. Outcome receipts describe execution, not task correctness.
 
@@ -282,13 +282,12 @@ Compact cards and receipts read `d0001 · implement · ● Running · Luna · hi
 |---|---|
 | `/pi-delegate jobs` | Live, scrollable view of every active/queued job and its full task |
 | `/pi-delegate summary` | Transcript table of this session's runs in launch order: job ID, role, model, reasoning, status, duration, tokens and totals |
-| `/pi-delegate stats [session\|today\|all\|rebuild]` | Recorded usage in a scrollable panel, without model calls or chat output |
 
-Panels scroll with ↑/↓, Page Up/Down and Home/End; Esc goes back. In stats, **1/2/3** switches Session/Today/All, and `rebuild` reconstructs usage summaries, not running jobs.
+Panels scroll with ↑/↓, Page Up/Down and Home/End; Esc goes back.
 
 The summary is display-only, never sent to the model, and stays as a snapshot on resume. Running jobs show elapsed time and tokens so far (`…`); `+` marks partial usage, a lower bound. Job IDs restart after reload or resume, so `#` is the unique row number. RPC mode shows the table as a notice.
 
-The footer shows `⑂ <total>|<local%>` once total tokens are nonzero. The local share is rounded (`<1%` for a positive share below 1%) and omitted when zero; `|~$X` appears only for positive savings. Savings are a calibrated API-equivalent estimate, not measured net savings. Incomplete usage, recording warnings and estimate coverage are omitted from the footer; see stats.
+The footer shows `⑂ <total>|<local%>` once total tokens are nonzero. The local share is rounded (`<1%` for a positive share below 1%) and omitted when zero; `|~$X` appears only for positive savings. Savings are a calibrated API-equivalent estimate, not measured net savings. Incomplete usage, recording warnings and estimate coverage are omitted from the footer; the summary marks incomplete records.
 
 To enable savings estimates, set `calibrationProfiles` to absolute profile paths and `localAlternatives` to the matching hosted model/thinking references, then `/reload`. Profiles must match models, role, thinking, tools and prompt; profiles older than 90 days are not selected for new jobs. Missing or incompatible profiles disable estimates, not delegation.
 
