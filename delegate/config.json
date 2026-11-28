@@ -4,10 +4,8 @@
   "maxLocalConcurrent": 1,
   "maxQueued": 16,
   "defaultTimeoutMs": 300000,
-  "maxTimeoutMs": 900000,
-  "checkIntervalMs": 60000,
   "hardTimeoutMs": 0,
-  "maxOutputBytes": 65536,
+  "maxOutputBytes": 32768,
   "localAlternatives": {
     "local-qwen38/qwen38-q4km": { "model": "openai-codex/gpt-6-luna", "thinking": "low" }
   },

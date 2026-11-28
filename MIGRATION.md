@@ -2,6 +2,18 @@
 
 After any update, finish outstanding jobs, then `/reload`. Keep `~/.pi/agent/delegate.json` and existing archives: no data conversion or deletion is required, apart from the [legacy settings](#removed-features-and-legacy-settings) below.
 
+## 0.44.0: background only, results as messages
+
+`delegate` now only starts children: `{ kind, task, cwd? }`. It always returns a job ID at once.
+
+- **Removed arguments:** `background`, `timeoutMs`, `jobId`, `wrap` and `cancel` are refused. There is no foreground spawn, wait, peek or collect.
+- **Results:** each finished child sends one message with its whole result, which resumes the parent in every mode. Print and JSON runs stay open until all children have reported. Idle parents also receive status check-ins for long-running children.
+- **Control:** the new `delegate_stop` tool takes `{ jobId, kill? }`: a wrap-up request by default, `kill: true` to stop the child. Allow it wherever tool lists name `delegate`.
+- **No saved responses:** the role setting `saveToFile` and the result field `responseFile` are removed, as is `paths.response` in the completion-hook payload. Hooks should read `response.text` or `response.json`.
+- **Settings:** `maxOutputBytes` now defaults to 32768 (was 65536). `saveToFile`, `checkIntervalMs` and `maxTimeoutMs` are ignored; remove them from `~/.pi/agent/delegate.json`.
+
+Earlier sessions still render their old job cards and receipts.
+
 ## 0.33.0: background by default
 
 New delegates default to `background: true` and return a job ID immediately. Set `background: false` to wait on spawn. Job-ID collection and controls are unchanged.

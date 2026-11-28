@@ -6,7 +6,7 @@ import { JobScheduler, type JobHandle, type JobRun, type SchedulerLimits } from 
 import { readLeaseIdentity } from "../../child-runtime/lease.ts";
 
 const group = { key: "same-local-server", capacity: 1 };
-const local = { kind: "recon" as const, model: "local-qwen38/model-a", local: true, resourceGroup: group, task: "fixture", timeoutMs: 1000 };
+const local = { kind: "recon" as const, model: "local-qwen38/model-a", local: true, resourceGroup: group, task: "fixture" };
 const hosted = { ...local, model: "hosted/model", local: false };
 const ok = { text: "Evidence.", exitCode: 0, stderrTail: "", stopReason: "stop" };
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));

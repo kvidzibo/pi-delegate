@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CustomEditor, getAgentDir, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager } from "@earendil-works/pi-tui";
 import delegate from "../../delegate/index.ts";
 import { withRoleModels } from "./capabilities.ts";
-import { delegateTargetLine, formatDuration, REUSE_HINT, STALL_HINT } from "../../delegate/display.ts";
+import { delegateTargetLine, formatDuration, REUSE_HINT } from "../../delegate/display.ts";
 import { CARD_STATE_TYPE } from "../../delegate/cards.ts";
-import { NOTIFY_HOLD_MS } from "../../delegate/notify.ts";
+import { NOTIFY_CUSTOM_TYPE, NOTIFY_HOLD_MS } from "../../delegate/notify.ts";
 import { truncateOutput } from "../../child-runtime/policy.ts";
 import type { RunChildInput } from "../../delegate/spawn.ts";
 import { DEFAULT_WRAP_MESSAGE, encodeRpc, type ChildControl, type ChildResult } from "../../child-runtime/spawn.ts";
@@ -37,84 +37,71 @@ async function wrappedResult(): Promise<ChildResult> {
 	return result;
 }
 
-/** Exercise all returned result paths through the real factory, with no provider calls. */
+/** Exercise every result path through the real factory, with no provider calls. */
 export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) {
-	let tool: any, busy = true, deferAbort = false;
-	const handlers = new Map<string, Function>();
-	const entries: any[] = [], notices: any[] = [];
-	const runs: Array<{ input: RunChildInput; resolve: (result: ChildResult) => void; reject: (error: Error) => void }> = [];
-	withRoleModels({ review: "xai/grok-4.6", recon: "local-qwen38/qwen38-q4km" }, () => {
-		const path = join(getAgentDir(), "delegate.json");
-		const overlay = JSON.parse(readFileSync(path, "utf8"));
-		overlay.agents.filed = { model: "xai/grok-4.6", prompt: "Offline test.", responseTemplate: "| Finding | Resolution |", saveToFile: true };
-		overlay.checkIntervalMs = 1000;
-		writeFileSync(path, JSON.stringify(overlay));
-		return delegate({ ...pi, registerTool: (next: any) => { tool = next; }, registerCommand() {}, registerMessageRenderer() {},
+	let busy = false, deferAbort = false;
+	type Run = { input: RunChildInput; resolve: (result: ChildResult) => void; reject: (error: Error) => void };
+	const instance = () => {
+		const handlers = new Map<string, Function>(), tools = new Map<string, any>();
+		const entries: any[] = [], notices: any[] = [], runs: Run[] = [];
+		delegate({ ...pi, registerTool: (next: any) => { tools.set(next.name, next); }, registerCommand() {}, registerMessageRenderer() {},
 			on: (name: string, handler: Function) => handlers.set(name, handler),
 			appendEntry: (customType: string, data: any) => entries.push({ customType, data }),
-			sendMessage: (message: any) => notices.push(message),
+			sendMessage: (message: any, options: any) => notices.push({ ...message, options }),
 		} as unknown as ExtensionAPI, (input) => new Promise((resolve, reject) => {
 			runs.push({ input, resolve, reject });
 			input.signal?.addEventListener("abort", () => {
 				if (!deferAbort) resolve({ text: "Cancelled", exitCode: 1, stopReason: "aborted", stderrTail: "" });
 			}, { once: true });
 		}));
-	});
+		return { handlers, tools, entries, notices, runs };
+	};
+	const [{ handlers, tools, entries, notices, runs }, headless] = withRoleModels({ review: "xai/grok-4.6", recon: "local-qwen38/qwen38-q4km" }, () => [instance(), instance()]);
 	const testCtx: any = { ...ctx, hasUI: true, isIdle: () => !busy,
 		ui: { ...ctx.ui, setWidget() {}, setStatus() {} },
 		sessionManager: { getSessionId: () => "result-probe", getSessionFile: () => undefined, getBranch: () => [] },
 	};
 	const model = "xai/grok-4.6";
 	const success: ChildResult = { text: "Complete answer", model, exitCode: 0, stderrTail: "" };
+	const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 	let seq = 0;
-	assert.equal(formatDuration(276000), "4m 36s");
-	const durations = new Map<string, number>();
-	const call = async (params: object, signal?: AbortSignal, onUpdate?: (result: any) => void) => {
-		const result = await tool.execute(`result-${++seq}`, params, signal, onUpdate, testCtx);
-		if (result.details.terminal) {
-			const { durationMs, runId, sessionFile } = result.details;
-			assert.ok(Number.isFinite(durationMs) && durationMs >= 0);
-			const metadata = JSON.parse(readFileSync(join(dirname(sessionFile), "metadata.json"), "utf8"));
-			assert.equal(durationMs, metadata.durationMs, "result timing must match the archive");
-			if (!metadata.startedAt) assert.equal(durationMs, 0);
-			if (durations.has(runId)) assert.equal(durationMs, durations.get(runId), "collection cannot increase duration");
-			durations.set(runId, durationMs);
-			assert.ok(result.content.some((part: any) => part.text === `Duration: ${formatDuration(durationMs)}\ndurationMs: ${durationMs}`));
-		} else {
-			assert.equal(result.details.durationMs, undefined);
-		}
-		return result;
-	};
+	const call = (params: object) => tools.get("delegate").execute(`result-${++seq}`, params, undefined, undefined, testCtx);
+	const halt = (params: object) => tools.get("delegate_stop").execute(`stop-${++seq}`, params, undefined, undefined, testCtx);
 	const untilRun = async (ready: () => boolean) => {
-		for (let i = 0; i < 500 && !ready(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+		for (let i = 0; i < 500 && !ready(); i++) await sleep(10);
 		assert.ok(ready(), "expected child dispatch after asynchronous review preparation");
 	};
-	const launch = async (options: object = {}, signal?: AbortSignal) => {
-		const result = await call({ kind: "review", task: "Mock result contract", ...options }, signal);
-		if (result.details.status === "running" && !result.details.cancellationRequested) {
-			await untilRun(() => runs.some(run => run.input.sessionFile === result.details.sessionFile));
-		}
+	const launch = async (options: object = {}) => {
+		const result = await call({ kind: "review", task: "Mock result contract", ...options });
+		if (result.details.status === "running") await untilRun(() => runs.some(run => run.input.sessionFile === result.details.sessionFile));
 		return result;
 	};
+	/** The message that resumes the parent with a finished job's result. */
+	const resultMessage = async (jobId: string) => {
+		const find = () => notices.find(notice => notice.details.jobId === jobId && /^delegate \S+ (done|failed)/.test(notice.content));
+		for (let i = 0; i < 300 && !find(); i++) await sleep(10);
+		assert.ok(find(), `expected a result message for ${jobId}`);
+		return find();
+	};
+	const cards = (job: any) => entries.filter(e => e.customType === CARD_STATE_TYPE && e.data.runId === job.details.runId);
 	const pending = (result: any, status: string, callType: string, operation?: string) => {
 		assert.equal(result.details.ok, true);
 		assert.equal(result.isError, false);
 		assert.equal(result.details.status, status);
-		assert.equal(result.details.pending, true);
-		assert.equal(result.details.terminal, false);
-		assert.equal(result.details.background, true);
 		assert.equal(result.details.callType, callType);
 		assert.equal(result.details.operation, operation);
 		assert.equal(result.details.answer, undefined);
 		assert.equal(result.details.exitCode, undefined);
-		assert.match(result.content[0].text, new RegExp(`bg ${result.details.jobId} ${status}`));
-		assert.match(result.content[0].text, /quietForMs: \d+/);
-		assert.match(result.content[0].text, /jobId waits, wrap:true wraps, cancel:true kills/);
+		assert.equal(result.details.durationMs, undefined);
+		assert.ok(result.content[0].text.startsWith(`${delegateTargetLine(result.details.kind, result.details.model)}\n\ndelegate ${result.details.jobId} ${status}`));
+		assert.doesNotMatch(result.content[0].text, /jobId waits|timeoutMs/);
 		assert.ok(result.details.runId && result.details.sessionFile && result.details.originToolCallId);
 	};
+	assert.equal(formatDuration(276000), "4m 36s");
 	await handlers.get("session_start")?.({}, testCtx);
 	try {
-		// Freeze the existing terminal return shapes, including intentional foreground/collect differences.
+		// Every spawn returns at once; the whole result arrives in one message that resumes the idle parent.
+		let reviewed: any;
 		for (const outcome of [success, await wrappedResult(), { ...success, model: undefined },
 			{ ...success, model: "hosted/actual-model", text: "Partial answer", exitCode: 1, stopReason: "error" },
 			{ ...success, text: "Partial limit", stopReason: "length" },
@@ -123,80 +110,50 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 			{ ...success, text: "" },
 			{ ...success, text: "界".repeat(24000) },
 		]) {
-			for (const background of [false, true]) {
-				const beforeRuns = runs.length;
-				const launched = launch({ background, timeoutMs: 2000 });
-				await untilRun(() => runs.length === beforeRuns + 1);
-				const run = runs.at(-1)!;
-				let result: any;
-				if (background) {
-					const accepted = await launched;
-					pending(accepted, "running", "spawn");
-					run.resolve(outcome);
-					result = await call({ jobId: accepted.details.jobId });
-				} else {
-					run.resolve(outcome);
-					result = await launched;
-				}
-				const failed = outcome.exitCode !== 0 || outcome.stopReason === "length" || !outcome.text;
-				const rawText = outcome.text || outcome.stderrTail || (background ? outcome.stopReason : undefined) || "(no output)";
-				const text = truncateOutput(rawText, run.input.maxOutputBytes);
-				const prefix = failed ? `delegate failed (${outcome.stopReason || outcome.exitCode}): ` : "";
-				assert.equal(result.content[0].text, `${prefix}${delegateTargetLine("review", outcome.model || model)}\n\n${text}`);
-				assert.equal(result.details.ok, !failed);
-				assert.equal(result.isError, failed);
-				assert.equal(result.details.model, outcome.model || model);
-				assert.equal(result.details.status, failed ? "failed" : "done");
-				assert.equal(result.details.exitCode, outcome.exitCode);
-				assert.equal(result.details.stopReason, outcome.stopReason);
-				assert.equal(result.details.stderrTail, outcome.stderrTail || undefined);
-				assert.equal(result.details.background, background);
-				assert.equal(result.details.callType, background ? "collect" : "spawn");
-				assert.equal(result.details.operation, background ? "wait" : undefined);
-				assert.equal(result.details.pending, background ? false : undefined);
-				assert.equal(result.details.terminal, true);
-				assert.equal(result.details.answer, outcome.text || (background ? rawText : text));
-				assert.equal(entries.filter(e => e.customType === CARD_STATE_TYPE && e.data.runId === result.details.runId).length, 1);
-			}
-		}
-
-		// File receipts, including failed output, must not leak the response through details or collection.
-		for (const background of [false, true]) {
-			for (const stopReason of ["stop", "error"]) {
-				const beforeRuns = runs.length;
-				const launched = launch({ kind: "filed", background });
-				await untilRun(() => runs.length === beforeRuns + 1);
-				const run = runs.at(-1)!;
-				assert.match(readFileSync(run.input.promptSourcePath, "utf8"), /\| Finding \| Resolution \|/);
-				const accepted = background ? await launched : undefined;
-				run.resolve({ ...success, text: "PRIVATE_RESPONSE_BODY", stopReason });
-				const done = background ? await call({ jobId: accepted.details.jobId }) : await launched;
-				try {
-					assert.equal(readFileSync(done.details.responseFile, "utf8"), "PRIVATE_RESPONSE_BODY");
-					assert.equal(done.isError, stopReason === "error");
-					assert.ok(done.content[0].text.includes(done.details.responseFile));
-					assert.doesNotMatch(JSON.stringify(done), /PRIVATE_RESPONSE_BODY/);
-					assert.equal((await call({ jobId: done.details.jobId })).details.responseFile, done.details.responseFile);
-				} finally { rmSync(dirname(done.details.responseFile), { recursive: true, force: true }); }
-			}
+			const accepted = await launch();
+			pending(accepted, "running", "spawn");
+			const run = runs.at(-1)!;
+			run.resolve(outcome);
+			const message = await resultMessage(accepted.details.jobId);
+			reviewed ??= message;
+			const failed = outcome.exitCode !== 0 || outcome.stopReason === "length" || !outcome.text;
+			const rawText = outcome.text || outcome.stderrTail || outcome.stopReason || "(no output)";
+			const truncated = /\[truncated \d+ bytes\]/.test(truncateOutput(rawText, run.input.maxOutputBytes));
+			assert.equal(run.input.maxOutputBytes, 32768);
+			assert.ok(message.content.startsWith(`delegate ${accepted.details.jobId} ${failed ? "failed" : "done"}`));
+			assert.match(message.content, /\nWorker state only; task correctness was not assessed by delegate\.\n\n/);
+			assert.ok(message.content.includes(`\n\n${truncateOutput(rawText, run.input.maxOutputBytes)}`));
+			assert.equal(message.content.includes(`\n\nFull session: ${accepted.details.sessionFile}`), truncated);
+			if (failed) assert.match(message.content, /Worker execution: /);
+			assert.deepEqual(message.options, { deliverAs: "followUp", triggerTurn: true });
+			assert.equal(message.display, failed); assert.equal(message.details.failed, failed);
+			assert.equal(notices.filter(notice => notice.details.jobId === accepted.details.jobId).length, 1);
+			assert.equal(cards(accepted).length, 1);
+			const card = cards(accepted)[0].data;
+			assert.equal(card.ok, !failed);
+			assert.equal(card.model, outcome.model || model);
+			assert.equal(card.status, failed ? "failed" : "done");
+			assert.equal(card.exitCode, outcome.exitCode);
+			assert.equal(card.stopReason, outcome.stopReason);
+			assert.equal(card.stderrTail, outcome.stderrTail || undefined);
+			assert.equal(card.answer, rawText);
+			const metadata = JSON.parse(readFileSync(join(dirname(card.sessionFile), "metadata.json"), "utf8"));
+			assert.ok(Number.isFinite(card.durationMs) && card.durationMs >= 0);
+			assert.equal(card.durationMs, metadata.durationMs, "result timing must match the archive");
 		}
 
 		const rejected = await launch();
 		runs.at(-1)!.reject(new Error("Runner failed"));
-		const rejectedResult = await call({ jobId: rejected.details.jobId });
-		assert.equal(rejectedResult.details.status, "failed");
-		assert.match(rejectedResult.content[0].text, /Runner failed/);
-		await new Promise(resolve => setTimeout(resolve, 20));
-		await call({ jobId: rejected.details.jobId, timeoutMs: 0 });
+		assert.match((await resultMessage(rejected.details.jobId)).content, /^delegate \S+ failed[\s\S]*Runner failed/);
+		assert.equal(cards(rejected)[0].data.status, "failed");
+		for (const retired of [{ jobId: rejected.details.jobId }, { background: false }, { timeoutMs: 0 }, { wrap: null }, { cancel: "" }]) {
+			const refused = await call({ kind: "review", task: "Mock result contract", ...retired });
+			assert.equal(refused.details.ok, false); assert.match(refused.content[0].text, /no longer supported/);
+		}
+		const unknown = await halt({ jobId: "dffff" });
+		assert.equal(unknown.details.ok, false); assert.match(unknown.content[0].text, /unknown jobId dffff/);
 
-		const earlyAbort = new AbortController(); earlyAbort.abort();
-		const beforeAbort = runs.length;
-		const abortedLaunch = await launch({ background: false }, earlyAbort.signal);
-		assert.equal(runs.length, beforeAbort, "an already-aborted foreground call cannot start a child");
-		assert.equal(abortedLaunch.details.ok, false); assert.equal(abortedLaunch.details.stopReason, "aborted");
-		assert.equal(abortedLaunch.details.answer, "(no output)"); assert.equal(abortedLaunch.details.pending, undefined);
-
-		// Live check-ins stay nonterminal; wrap steers without killing and peek ignores parent Esc.
+		// A wrap-up steers without killing and reports live progress; the result still arrives as a message.
 		const accepted = await launch();
 		const running = runs.at(-1)!;
 		let wraps = 0;
@@ -204,20 +161,17 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		running.input.onEvent?.({ type: "tool_execution_start", toolCallId: "read-1", toolName: "read", args: { path: "one.ts" } });
 		running.input.onEvent?.({ type: "tool_execution_end", toolCallId: "read-1", toolName: "read" });
 		running.input.onEvent?.({ type: "tool_execution_start", toolCallId: "bash-1", toolName: "bash", args: { command: "echo mock" } });
-		const aborted = new AbortController(); aborted.abort();
-		for (const [args, operation] of [[{ timeoutMs: 0 }, "peek"], [{ timeoutMs: 1 }, "wait"], [{ wrap: true, timeoutMs: 1 }, "wrap"]] as const) {
-			const result = await call({ jobId: accepted.details.jobId, ...args }, aborted.signal);
-			pending(result, "running", "collect", operation);
+		for (const kill of [undefined, false, null]) {
+			const result = await halt({ jobId: accepted.details.jobId, kill });
+			pending(result, "running", "collect", "wrap");
 			assert.match(result.content[0].text, /✓ read one.ts/);
 			assert.match(result.content[0].text, /current: bash echo mock/);
+			assert.match(result.content[0].text, /Wrap-up requested/);
+			assert.equal(result.details.wrapped, true); assert.equal(wraps, 1);
 			assert.equal(running.input.signal?.aborted, false);
-			if (operation === "wrap") {
-				assert.equal(result.details.wrapped, true); assert.equal(wraps, 1);
-				assert.match(result.content[0].text, /wrap queued/);
-			}
 		}
 		running.resolve(success);
-		await call({ jobId: accepted.details.jobId });
+		assert.match((await resultMessage(accepted.details.jobId)).content, /Complete answer/);
 
 		// Optional guarded runners distinguish request from enforcement in live receipts and terminal details.
 		const guarded = await launch(); const guardedRun = runs.at(-1)!;
@@ -227,123 +181,127 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 			[{ phase: "answering", reason: "wrap", activeTools: 0 }, /finalization enforced; waiting for the final answer/],
 		] as const) {
 			guardedRun.input.onEvent?.({ type: "delegate_finalization", state });
-			const receipt = await call({ jobId: guarded.details.jobId, timeoutMs: 0 });
+			const receipt = await halt({ jobId: guarded.details.jobId });
 			assert.deepEqual(receipt.details.finalization, state); assert.match(receipt.content[0].text, expected);
 		}
 		guardedRun.resolve({ ...success, stopReason: "finalization_timeout", text: "Grace expired; partial evidence.",
 			finalization: { phase: "answering", reason: "wrap", activeTools: 0 } });
-		const guardResult = await call({ jobId: guarded.details.jobId });
-		assert.equal(guardResult.details.ok, false); assert.equal(guardResult.details.stopReason, "finalization_timeout");
-		assert.equal(guardResult.details.finalization.phase, "answering"); assert.match(guardResult.content[0].text, /partial evidence/);
+		const guardMessage = await resultMessage(guarded.details.jobId);
+		assert.match(guardMessage.content, /^delegate \S+ failed \(finalization_timeout\)[\s\S]*partial evidence/);
+		assert.equal(cards(guarded)[0].data.ok, false); assert.equal(cards(guarded)[0].data.finalization.phase, "answering");
 
-		// A foreground timeout promotes rather than aborts; queue reason and cancellation survive.
-		const foregroundSignal = new AbortController();
-		const timed = await launch({ background: false, timeoutMs: 1000 }, foregroundSignal.signal);
-		const timedRun = runs.at(-1)!;
-		pending(timed, "running", "spawn");
-		foregroundSignal.abort(); assert.equal(timedRun.input.signal?.aborted, false);
-		timedRun.resolve(success); const reviewed = await call({ jobId: timed.details.jobId });
-		// Situational guidance rides on the result that needs it, not on every receipt.
+		// Situational guidance rides on the result that needs it, not on every message.
 		const editing = await launch({ kind: "implement" });
-		assert.ok(!editing.content.some((part: any) => part.text === STALL_HINT));
-		const quiet = await call({ jobId: editing.details.jobId });
-		pending(quiet, "running", "collect", "wait"); assert.ok(quiet.content.some((part: any) => part.text === STALL_HINT));
+		assert.ok(!editing.content.some((part: any) => part.text.includes(REUSE_HINT)));
 		runs.at(-1)!.resolve(success);
-		const edited = await call({ jobId: editing.details.jobId });
-		assert.ok(edited.content.some((part: any) => part.text === REUSE_HINT));
-		assert.ok(!reviewed.content.some((part: any) => part.text === REUSE_HINT));
+		assert.ok((await resultMessage(editing.details.jobId)).content.endsWith(`\n\n${REUSE_HINT}`));
+		assert.ok(!reviewed.content.includes(REUSE_HINT));
+
+		// A stopped job reports in the stop result, never in a second message.
 		const local = { kind: "recon" };
 		const blocker = await launch(local);
-		for (const background of [true, false]) {
-			const queued = await launch({ ...local, background, timeoutMs: 1000 });
+		const stoppedIds: string[] = [];
+		for (const kill of [true, false]) {
+			const queued = await launch(local);
 			pending(queued, "queued", "spawn");
 			assert.equal(queued.details.reason, "gpu"); assert.match(queued.content[0].text, /Waiting for gpu/);
-			const peek = await call({ jobId: queued.details.jobId, timeoutMs: 0 });
-			pending(peek, "queued", "collect", "peek");
-			const stopped = await call({ jobId: queued.details.jobId, [background ? "cancel" : "wrap"]: true });
-			assert.equal(stopped.details.ok, false); assert.equal(stopped.details.answer, "aborted");
-			assert.equal(stopped.details.stopReason, "aborted"); assert.equal(stopped.details.pending, false);
+			const stopped = await halt({ jobId: queued.details.jobId, kill });
+			assert.equal(stopped.details.ok, false); assert.equal(stopped.isError, true); assert.equal(stopped.details.answer, "aborted");
+			assert.equal(stopped.details.stopReason, "aborted");
+			assert.equal(stopped.details.operation, kill ? "cancel" : "wrap");
+			stoppedIds.push(queued.details.jobId);
 		}
-		const cancelled = await call({ jobId: blocker.details.jobId, cancel: true });
+		const cancelled = await halt({ jobId: blocker.details.jobId, kill: true });
 		assert.equal(cancelled.details.answer, "Cancelled"); assert.equal(cancelled.details.operation, "cancel");
 		assert.equal(cancelled.details.ok, false); assert.equal(cancelled.details.stopReason, "aborted");
+		assert.match(cancelled.content[0].text, /\n\ndelegate \S+ failed \(aborted\) · recon[\s\S]*\n\nCancelled/);
+		stoppedIds.push(blocker.details.jobId);
+		await sleep(NOTIFY_HOLD_MS * 2);
+		assert.ok(!notices.some(notice => stoppedIds.includes(notice.details.jobId)));
 
-		// Esc interrupts the parent run, not just the current delegate call's wait.
+		// With a UI the run settles at once: follow-up messages wake the idle parent.
+		const survivor = await launch(local), survivorRun = runs.at(-1)!;
+		assert.equal(await handlers.get("agent_before_settle")?.({ entries: [] }, testCtx), undefined);
+
+		// A finished parent run leaves its children running.
+		busy = true;
 		const firstParent = new AbortController();
 		await handlers.get("agent_start")?.({}, { ...testCtx, signal: firstParent.signal });
-		const background = await launch(local, firstParent.signal), backgroundRun = runs.at(-1)!;
-		const promoted = await launch({ background: false, timeoutMs: 1000 }, firstParent.signal), promotedRun = runs.at(-1)!;
-		pending(promoted, "running", "spawn");
 		await handlers.get("agent_settled")?.({}, testCtx);
 		firstParent.abort();
-		assert.equal(backgroundRun.input.signal?.aborted, false, "normal parent completion leaves background work running");
-		assert.equal(promotedRun.input.signal?.aborted, false, "finished parent signals must be detached");
+		assert.equal(survivorRun.input.signal?.aborted, false, "finished parent signals must be detached");
 
+		// Esc interrupts the parent run: every child stops and nothing restarts the parent.
 		const parent = new AbortController();
 		await handlers.get("agent_start")?.({}, { ...testCtx, signal: parent.signal });
-		const queued = await launch(local, parent.signal);
+		const queued = await launch(local);
 		pending(queued, "queued", "spawn");
-		const beforeForeground = runs.length;
-		const foreground = launch({ background: false }, parent.signal);
-		await untilRun(() => runs.length === beforeForeground + 1);
-		const foregroundRun = runs.at(-1)!;
-		const completed = await launch({}, parent.signal);
+		const completed = await launch();
 		runs.at(-1)!.resolve(success);
-		for (let i = 0; i < 100 && !entries.some(e => e.data.runId === completed.details.runId); i++) {
-			await new Promise(resolve => setTimeout(resolve, 10));
-		}
-		assert.ok(entries.some(e => e.data.runId === completed.details.runId), "hold a completed job's notice until the parent is idle");
-		const started = runs.length;
-		const collecting = call({ jobId: background.details.jobId }, parent.signal);
+		for (let i = 0; i < 100 && !cards(completed).length; i++) await sleep(10);
+		await sleep(NOTIFY_HOLD_MS * 2);
+		assert.ok(!notices.some(notice => notice.details.jobId === completed.details.jobId), "hold a completed job's result until the parent is idle");
+		const started = runs.length, wakeUps = notices.filter(notice => notice.options.triggerTurn).length;
 		const keybindings = new KeybindingsManager({ "app.interrupt": { defaultKeys: "escape" } });
 		const editor = new CustomEditor({ requestRender() {} } as any, {} as any, keybindings as any);
 		editor.onEscape = () => parent.abort(); // Pi's interrupt handler aborts this same run signal.
-		deferAbort = true; // Keep workers alive until cleanup is explicitly released below.
+		deferAbort = true; // Keep the worker alive until cleanup is explicitly released below.
 		editor.handleInput("\x1b");
 		assert.equal(parent.signal.aborted, true, "the editor must issue the parent interrupt");
-		for (const run of [backgroundRun, promotedRun, foregroundRun]) {
-			assert.equal(run.input.signal?.aborted, true, "Esc must stop every running child, including prior-turn background jobs");
-		}
-		const collectedInterrupt = await collecting;
-		const foregroundResult = await foreground;
-		for (const result of [collectedInterrupt, foregroundResult]) {
-			assert.equal(result.details.status, "running", "cancellation is not completion before cleanup");
-			assert.equal(result.details.pending, true);
-			assert.equal(result.details.cancellationRequested, true);
-			assert.equal(result.details.stopReason, undefined);
-			assert.match(result.content[0].text, /Cancellation requested; waiting for child cleanup\. Slot still held\./);
-		}
-		assert.equal(foregroundResult.details.background, false, "an interrupted wait must not promote foreground work");
-		assert.equal(collectedInterrupt.details.background, true);
+		assert.equal(survivorRun.input.signal?.aborted, true, "Esc must stop every running child, including prior-turn jobs");
+		assert.equal(cards(survivor).length, 0, "cancellation is not completion before cleanup");
 		const blocked = await launch(local);
 		assert.equal(blocked.details.status, "queued", "cancelled workers retain capacity through cleanup");
-		await call({ jobId: blocked.details.jobId, cancel: true });
+		await halt({ jobId: blocked.details.jobId, kill: true });
 		deferAbort = false;
-		for (const run of [backgroundRun, promotedRun, foregroundRun]) {
-			run.resolve({ text: "Cancelled", exitCode: 1, stopReason: "aborted", stderrTail: "" });
-		}
+		survivorRun.resolve({ text: "Cancelled", exitCode: 1, stopReason: "aborted", stderrTail: "" });
 		await handlers.get("agent_settled")?.({}, testCtx);
 		busy = false;
-		await new Promise(resolve => setTimeout(resolve, NOTIFY_HOLD_MS * 2));
-		assert.equal(notices.length, 0, "cancelled or already-pending completion notices must not restart the parent after Esc");
-		for (const job of [background, promoted, queued, foregroundResult]) {
-			const result = await call({ jobId: job.details.jobId });
-			assert.equal(result.details.stopReason, "aborted");
-			assert.equal(result.details.status, "failed");
+		for (const job of [survivor, queued, completed]) {
+			const message = await resultMessage(job.details.jobId);
+			assert.deepEqual(message.options, { deliverAs: "nextTurn" }, "interrupted results wait for the user's next prompt");
 		}
+		assert.equal(notices.filter(notice => notice.options.triggerTurn).length, wakeUps, "nothing restarts the parent after Esc");
+		assert.equal(cards(survivor)[0].data.stopReason, "aborted"); assert.equal(cards(queued)[0].data.stopReason, "aborted");
+		assert.equal(cards(completed)[0].data.status, "done", "keep earlier completed outcomes");
 		assert.equal(runs.length, started, "queued jobs must be cancelled without starting");
-		assert.equal((await call({ jobId: completed.details.jobId })).details.status, "done", "keep earlier completed outcomes");
-
-		// Every terminal collect above consumes its notice; a pending peek must not consume one.
-		busy = false;
-		await new Promise(resolve => setTimeout(resolve, NOTIFY_HOLD_MS * 2));
-		assert.equal(notices.length, 0);
-		const uncollected = await launch();
-		await call({ jobId: uncollected.details.jobId, timeoutMs: 0 });
-		runs.at(-1)!.resolve(success);
-		for (let attempt = 0; attempt < 100 && !notices.length; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
-		assert.equal(notices.length, 1); assert.equal(notices[0].details.jobId, uncollected.details.jobId);
-		await call({ jobId: uncollected.details.jobId });
 	} finally { await handlers.get("session_shutdown")?.(); }
-	return { terminalContracts: true, pendingContracts: true, promotion: true, notificationConsumption: true, parentInterrupt: true, wrapPreservation: true, finalizationProgress: true, noModelCalls: true };
+
+	// Without a UI nothing wakes an idle parent: its run stays open and continues with each result.
+	const headlessCtx: any = { ...testCtx, hasUI: false, isIdle: undefined,
+		sessionManager: { getSessionId: () => "result-probe-headless", getSessionFile: () => undefined, getBranch: () => [] } };
+	const settle = (entries: unknown[]) => headless.handlers.get("agent_before_settle")!({ entries }, headlessCtx);
+	await headless.handlers.get("session_start")?.({}, headlessCtx);
+	try {
+		assert.equal(await settle([]), undefined, "no children: settle at once");
+		const job = await headless.tools.get("delegate").execute("headless-1", { kind: "review", task: "Mock result contract" }, undefined, undefined, headlessCtx);
+		for (let i = 0; i < 500 && !headless.runs.length; i++) await sleep(10);
+		let settled = false;
+		const kept = { type: "custom", customType: "kept" };
+		const hold = settle([kept]).then((value: any) => { settled = true; return value; });
+		await sleep(NOTIFY_HOLD_MS * 2);
+		assert.equal(settled, false, "the run stays open while a child works");
+		headless.runs[0].resolve(success);
+		const continued = await hold;
+		assert.equal(continued.continue, true);
+		assert.equal(continued.entries.length, 2); assert.equal(continued.entries[0], kept);
+		assert.equal(continued.entries[1].type, "custom_message"); assert.equal(continued.entries[1].customType, NOTIFY_CUSTOM_TYPE);
+		assert.match(continued.entries[1].content, new RegExp(`^delegate ${job.details.jobId} done[\\s\\S]*Complete answer`));
+		assert.equal(await settle([]), undefined, "every result delivered: settle");
+		assert.equal(headless.notices.length, 0);
+
+		// An interrupted run has no later turn: its held settle is released without continuing.
+		const parent = new AbortController();
+		await headless.handlers.get("agent_start")?.({}, { ...headlessCtx, signal: parent.signal });
+		await headless.tools.get("delegate").execute("headless-2", { kind: "review", task: "Mock result contract" }, undefined, undefined, headlessCtx);
+		for (let i = 0; i < 500 && headless.runs.length < 2; i++) await sleep(10);
+		const interrupted = settle([]);
+		await sleep(NOTIFY_HOLD_MS / 2);
+		parent.abort();
+		assert.equal(await Promise.race([interrupted, sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]), undefined);
+		// A run started before the dropped result's delivery must not be held on it forever.
+		await headless.handlers.get("agent_start")?.({}, { ...headlessCtx, signal: new AbortController().signal });
+		assert.equal(await Promise.race([settle([]), sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]), undefined);
+	} finally { await headless.handlers.get("session_shutdown")?.(); }
+	return { terminalContracts: true, pendingContracts: true, headlessHold: true, notificationConsumption: true, parentInterrupt: true, wrapPreservation: true, finalizationProgress: true, noModelCalls: true };
 }

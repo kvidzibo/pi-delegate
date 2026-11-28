@@ -51,6 +51,7 @@ export function responseFormatError(text: string, validate: ValidateFunction, ma
 			).join("\n").slice(0, 3000) || "Response does not match the JSON Schema.";
 		}
 	} catch { return "Response schema validation could not complete."; }
-	if (Buffer.byteLength(text, "utf8") > maxBytes) return `Response exceeds ${maxBytes} UTF-8 bytes. Shorten it while preserving the schema.`;
+	const bytes = Buffer.byteLength(text, "utf8");
+	if (bytes > maxBytes) return `Response is ${bytes} UTF-8 bytes; the limit is ${maxBytes}. Shorten it while preserving the schema.`;
 	return undefined;
 }

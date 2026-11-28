@@ -6,7 +6,7 @@ Use [`runPiChild` and its input/result types](spawn.ts) for the runtime contract
 
 ## Important constraints
 
-- Wait budgets do not stop processes. `hardTimeoutMs` is the separate process-start kill limit; `0` disables it. Cancellation uses an `AbortSignal`. Wrap is advisory steering.
+- `hardTimeoutMs` is the process-start kill limit; `0` disables it. Cancellation uses an `AbortSignal`. Wrap is advisory steering.
 - Returned text is bounded independently of native session history. Without a schema, a wrap-up reply must not replace the preceding report. Schema-enabled jobs return only the latest validated JSON; earlier attempts stay in the native session. Worker completion and response observations do not establish task correctness.
 - Runtime cleanup must finish before the scheduler releases capacity. UI/observer failures must not change the worker outcome.
 - Both runtime entry points refuse stale `execution` options ([retired](../MIGRATION.md#removed-features-and-legacy-settings)). Read-only finalization/headroom metadata schemas remain for existing archives and custom-runner results; historical guarded metadata still excludes incompatible savings estimates.

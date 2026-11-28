@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { validateToolArguments } from "@earendil-works/pi-ai";
-import { parseDelegateCall } from "../../delegate/jobs.ts";
+import { parseDelegateCall, parseStopCall } from "../../delegate/jobs.ts";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import delegate from "../../delegate/index.ts";
@@ -19,8 +19,8 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	const runs: Array<{ input: RunChildInput; resolve: (result: ChildResult) => void }> = [];
 	let failPersistence = false;
 	const make = () => {
-		let tool: any; const handlers = new Map<string, Function>();
-		withRoleModels({ review: "xai/grok-4.6", recon: "local-qwen38/qwen38-q4km" }, () => delegate({ ...pi, registerTool: (t: any) => { tool = t; }, registerCommand: () => {}, registerMessageRenderer: () => {},
+		let tool: any, stop: any; const handlers = new Map<string, Function>();
+		withRoleModels({ review: "xai/grok-4.6", recon: "local-qwen38/qwen38-q4km" }, () => delegate({ ...pi, registerTool: (t: any) => { if (t.name === "delegate") tool = t; else stop = t; }, registerCommand: () => {}, registerMessageRenderer: () => {},
 			on: (name: string, fn: Function) => handlers.set(name, fn),
 			appendEntry: (customType: string, data: any) => { if (failPersistence) throw new Error("disk error"); entries.push({ type: "custom", customType, data }); },
 			sendMessage: () => { throw new Error("busy parent should not notify"); },
@@ -28,7 +28,7 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 			runs.push({ input, resolve });
 			input.signal?.addEventListener("abort", () => resolve({ text: cancelledOutput, exitCode: 1, stopReason: "aborted", stderrTail: "" }), { once: true });
 		})));
-		return { tool, handlers };
+		return { tool, stop, handlers };
 	};
 	const testCtx: any = { ...ctx, isIdle: () => false, hasUI: true,
 		ui: { ...ctx.ui, setWidget: () => {}, setStatus: () => {}, notify: () => {} },
@@ -36,22 +36,16 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	};
 	const first = make(); await first.handlers.get("session_start")?.({}, testCtx);
 	assert.equal(first.tool.renderShell, "self", "background receipts must not inherit a success-green shell");
-	const callConfig = { maxTaskChars: 20000, defaultTimeoutMs: 1000, maxTimeoutMs: 60000 };
-	const validate = (args: any) => validateToolArguments(first.tool, { type: "toolCall", id: "empty-args", name: "delegate", arguments: args });
+	const callConfig = { maxTaskChars: 20000 };
+	const validate = (tool: any, args: any) => validateToolArguments(tool, { type: "toolCall", id: "empty-args", name: tool.name, arguments: args });
+	// Some providers fill unused optional fields with null or blank strings: admit them at the schema boundary too.
 	for (const empty of [null, "", " \t\n"]) {
-		const spawn = { kind: "review", task: "Review", cwd: empty, timeoutMs: empty,
-			background: empty, jobId: empty, wrap: empty, cancel: empty };
-		assert.deepEqual(parseDelegateCall(validate(spawn), callConfig), parseDelegateCall({ kind: "review", task: "Review" }, callConfig));
-		const collect = { jobId: "d0001", kind: empty, task: empty, cwd: empty,
-			timeoutMs: empty, background: empty, wrap: empty, cancel: empty };
-		assert.deepEqual(parseDelegateCall(validate(collect), callConfig), { mode: "collect", jobId: "d0001", peek: false });
-		assert.throws(() => parseDelegateCall(validate({ kind: "review", task: empty }), callConfig), /task is required/);
+		assert.deepEqual(parseDelegateCall(validate(first.tool, { kind: "review", task: "Review", cwd: empty }), callConfig), { kind: "review", task: "Review" });
+		assert.deepEqual(parseStopCall(validate(first.stop, { jobId: "d0001", kill: empty })), { jobId: "d0001", kill: false });
+		assert.throws(() => parseDelegateCall({ kind: "review", task: empty }, callConfig), /task is required/);
 	}
-	assert.deepEqual(parseDelegateCall(validate({ jobId: "d0001", timeoutMs: 0, cancel: false, wrap: false }), callConfig),
-		{ mode: "collect", jobId: "d0001", peek: true, waitMs: 0 });
-	for (const args of [{ background: "nope" }, { timeoutMs: "later" }, { wrap: {} }, { cancel: [] }]) {
-		assert.throws(() => validate({ kind: "review", task: "Review", ...args }));
-	}
+	for (const args of [{ kind: "review" }, { task: "Review" }, { kind: "review", task: "Review", cwd: {} }]) assert.throws(() => validate(first.tool, args));
+	for (const args of [{}, { jobId: "d0001", kill: "nope" }, { jobId: "d0001", kill: {} }]) assert.throws(() => validate(first.stop, args));
 	const rows = new Map<string, any>();
 	const row = (tool: any, id: string, args: object) => {
 		let invalidations = 0;
@@ -68,7 +62,7 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 		const api = { render, update, context, invalidations: () => invalidations };
 		rows.set(id, api); return api;
 	};
-	// Saved-response cards wrap a bounded task preview without duplicating completion or exposing paths.
+	// Saved-response cards from sessions recorded before 0.44 wrap a bounded task preview without duplicating completion or exposing paths.
 	const savedTask = "Read-only test mapping for Electron inline task-row actions implementation. Scope /tmp/pinote-inline-actions/electron/tests/e2e.mjs and related tests. Include 界面 checks.";
 	const responseFile = "/tmp/pi-delegate-result-example/response.json";
 	const savedAnswer = `Response saved to: ${responseFile}`;
@@ -122,11 +116,9 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	}
 	assert.equal(runs.length, 0, "unknown roles must never dispatch a child");
 	for (const model of [undefined, null, "", " \t\n", "hosted/override"]) {
-		for (const args of [{ kind: "review", task: "Review" }, { jobId: "dffff", timeoutMs: 0 }]) {
-			const rejected = await first.tool.execute("removed-model", { ...args, model }, undefined, undefined, testCtx);
-			assert.equal(rejected.details.ok, false);
-			assert.match(rejected.content[0].text, /model/);
-		}
+		const rejected = await first.tool.execute("removed-model", { kind: "review", task: "Review", model }, undefined, undefined, testCtx);
+		assert.equal(rejected.details.ok, false);
+		assert.match(rejected.content[0].text, /model/);
 	}
 	assert.equal(runs.length, 0, "own model properties must be rejected before child dispatch");
 	const untilRun = async (ready: () => boolean) => {
@@ -134,7 +126,7 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 		assert.ok(ready(), "expected child dispatch after asynchronous review preparation");
 	};
 	const launch = async (tool: any, id: string, options: object = {}) => {
-		const args = { kind: "review", task: "Review timeout and abort handling", background: true, ...options };
+		const args = { kind: "review", task: "Review timeout and abort handling", ...options };
 		const r = row(tool, id, args);
 		const result = await tool.execute(id, args, undefined, (r: any) => rows.get(id).update(r), testCtx);
 		r.update(result, false);
@@ -142,40 +134,46 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 		entries.push({ type: "message", message: { role: "toolResult", toolName: "delegate", toolCallId: id, details: result.details } });
 		return { row: r, result };
 	};
+	/** Children report through their origin row: wait for the terminal state recorded for it. */
+	const finished = async (id: string) => {
+		const find = () => entries.findLast((e) => e.customType === CARD_STATE_TYPE && e.data.originToolCallId === id)?.data;
+		for (let attempt = 0; attempt < 200 && !find(); attempt++) await new Promise((r) => setTimeout(r, 5));
+		assert.ok(find(), `expected a terminal card for ${id}`);
+		return find();
+	};
 	// A dead progress observer must not hide an accepted job or strand its archive.
 	for (const throwAt of [1, 2]) {
 		let updates = 0;
 		const beforeRuns = runs.length;
 		const accepted = await first.tool.execute(`throwing-${throwAt}`, {
-			kind: "review", task: "mock observer", background: true,
+			kind: "review", task: "mock observer",
 		}, undefined, () => { if (++updates === throwAt) throw new Error("dead observer"); }, testCtx);
 		assert.equal(accepted.details.ok, true);
 		assert.ok(accepted.details.jobId);
 		await untilRun(() => runs.length === beforeRuns + 1);
 		assert.equal(runs.length, beforeRuns + 1);
 		runs.at(-1)!.resolve(success);
-		const collected = await first.tool.execute(`throwing-collect-${throwAt}`, { jobId: accepted.details.jobId }, undefined,
-			() => { throw new Error("dead collector"); }, testCtx);
-		assert.equal(collected.details.ok, true);
-		assert.match(collected.content[0].text, /Review complete/);
-		assert.ok(entries.some((e) => e.customType === CARD_STATE_TYPE && e.data.originToolCallId === `throwing-${throwAt}`));
+		const done = await finished(`throwing-${throwAt}`);
+		assert.equal(done.ok, true);
+		assert.match(done.answer, /Review complete/);
 	}
-	for (const jobId of [null, "", " \t"]) {
-		const id = `empty-job-id-${String(jobId)}`;
-		const spawned = await launch(first.tool, id, { jobId });
+	for (const cwd of [null, "", " \t"]) {
+		const id = `empty-cwd-${String(cwd)}`;
+		const spawned = await launch(first.tool, id, { cwd });
 		assert.match(spawned.row.render(), /accepted — card pinned above editor/);
 		runs.at(-1)!.resolve(success);
-		await first.tool.execute(`${id}-collect`, { jobId: spawned.result.details.jobId }, undefined, undefined, testCtx);
+		await finished(id);
 		assert.match(spawned.row.render(), /Task: Review timeout and abort handling/);
 		assert.match(spawned.row.render(), /Review complete/);
 	}
+	// Job-control rows from sessions recorded before 0.44 used jobId on delegate itself.
 	for (const field of ["cancel", "wrap"]) {
 		const pending = row(first.tool, `empty-${field}`, { jobId: "dffff", [field]: " \t" });
 		assert.match(pending.render(), /waiting/);
 		assert.doesNotMatch(pending.render(), /cancelling|wrapping up/);
 	}
 	const completedBeforeOriginal = entries.filter((e) => e.customType === CARD_STATE_TYPE).length;
-	const original = await launch(first.tool, "origin", { cwd: null, timeoutMs: "", jobId: " \t", wrap: " ", cancel: null });
+	const original = await launch(first.tool, "origin", { cwd: null });
 	const jobId = original.result.details.jobId;
 	assert.match(original.row.render(), /accepted — card pinned above editor/);
 	assert.doesNotMatch(original.row.render(), /Task:|grok-4.6/, "the full active card belongs in the pinned widget, not a duplicate transcript card");
@@ -187,17 +185,16 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	assert.doesNotMatch(original.row.render(), /executing command/, "live activity must not mutate transcript history");
 	child.input.onEvent?.({ type: "tool_execution_end", toolCallId: "bash-1", toolName: "bash", isError: true });
 	assert.doesNotMatch(original.row.render(), /test.mjs/);
-	const peekArgs = { jobId, timeoutMs: 0, task: null, kind: "", cwd: " ", background: null, wrap: "", cancel: null };
+	// Check receipts from sessions recorded before 0.44 still render, frozen at their check.
+	const peekArgs = { jobId, timeoutMs: 0 };
 	const peekRow = row(first.tool, "peek", peekArgs);
-	const peek = await first.tool.execute("peek", peekArgs, undefined, peekRow.update, testCtx); peekRow.update(peek, false);
+	const peek = { details: { ...original.result.details, callType: "collect", operation: "peek", elapsedMs: 1000,
+		pending: true, terminal: false, background: true, quietForMs: 4, checkedAt: Date.now() } }; // fields older versions recorded
+	peekRow.update(peek, false);
 	assert.match(peekRow.render(), /grok-4\.6 · \w+ · \d+s · checked · running at check/);
-	assert.ok(Number.isFinite(peek.details.elapsedMs));
-	assert.equal(peek.details.sincePreviousCheckMs, undefined, "first check has no previous interval");
 	const frozenCheck = peekRow.render(200);
-	const secondCheck = await first.tool.execute("peek-again", peekArgs, undefined, undefined, testCtx);
-	assert.equal(secondCheck.details.sincePreviousCheckMs, secondCheck.details.checkedAt - peek.details.checkedAt);
 	const timedRow = row(first.tool, "timed-check", peekArgs);
-	timedRow.update({ ...secondCheck, details: { ...secondCheck.details, elapsedMs: 192000, sincePreviousCheckMs: 60000 } }, false);
+	timedRow.update({ details: { ...peek.details, elapsedMs: 192000, sincePreviousCheckMs: 60000 } }, false);
 	assert.match(timedRow.render(200), /3m 12s · checked · running at check · since previous check 1m 0s/);
 	for (const width of [1, 16, 80, 120]) timedRow.render(width);
 	assert.equal(peekRow.render(200), frozenCheck, "later checks cannot change a frozen receipt");
@@ -227,11 +224,10 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	assert.match(original.row.render(), /xai\/grok-4\.6/);
 	for (const width of [1, 2, 8, 16, 80]) original.row.render(width);
 	const collectArgs = { jobId }; const collectRow = row(first.tool, "collect", collectArgs);
-	const collected = await first.tool.execute("collect", collectArgs, undefined, collectRow.update, testCtx); collectRow.update(collected, false);
+	collectRow.update({ details: { ...(await finished("origin")), callType: "collect", operation: "wait" } }, false);
 	assert.match(collectRow.render(), /review · ○ Finished · needs validation · grok-4\.6/);
 	assert.match(collectRow.render(), /result collected/); assert.doesNotMatch(collectRow.render(), /Review complete|test.mjs/);
-	assert.equal(entries.filter((e) => e.customType === CARD_STATE_TYPE).length, completedBeforeOriginal + 1, "collect must not persist a duplicate card");
-	assert.match(collected.content[0].text, /Last detail/, "parent still receives the full result");
+	assert.equal(entries.filter((e) => e.customType === CARD_STATE_TYPE).length, completedBeforeOriginal + 1);
 	await first.handlers.get("session_shutdown")?.();
 
 	const restored = make(); await restored.handlers.get("session_start")?.({}, testCtx);
@@ -241,7 +237,7 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	for (const id of ["seed-1", "seed-2", "seed-3", "seed-4", "seed-5"]) {
 		const seed = await launch(restored.tool, id);
 		runs.at(-1)!.resolve(success);
-		await restored.tool.execute(`${id}-collect`, { jobId: seed.result.details.jobId }, undefined, undefined, testCtx);
+		await finished(id);
 	}
 	const local = { kind: "recon" };
 	const next = await launch(restored.tool, "new-origin", local);
@@ -249,8 +245,8 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	assert.match(oldRow.render(), /○ Finished · needs validation/); assert.match(next.row.render(), /accepted — card pinned above editor/);
 	runs.at(-1)!.input.onEvent?.({ type: "tool_execution_start", toolCallId: "read-1", toolName: "read", args: { path: "delegate/jobs.ts" } });
 	runs.at(-1)!.input.onEvent?.({ type: "tool_execution_end", toolCallId: "read-1", toolName: "read" });
-	const cancelledArgs = { jobId, cancel: true }; const cancelledRow = row(restored.tool, "cancel", cancelledArgs);
-	const cancelled = await restored.tool.execute("cancel", cancelledArgs, undefined, cancelledRow.update, testCtx); cancelledRow.update(cancelled, false);
+	const cancelledArgs = { jobId, kill: true }; const cancelledRow = row(restored.stop, "cancel", cancelledArgs);
+	const cancelled = await restored.stop.execute("cancel", cancelledArgs, undefined, undefined, testCtx); cancelledRow.update(cancelled, false);
 	assert.match(next.row.render(), /Cancelled/);
 	const receipt = cancelledRow.render(160);
 	assert.ok(receipt.includes(`${jobId} · recon · ○ Cancelled · Qwen · ${next.result.details.reasoning} · `));
@@ -279,7 +275,7 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 		const id = `queued-${action}`;
 		const queued = await launch(restored.tool, id, local);
 		assert.match(queued.row.render(), /accepted — card pinned above editor/);
-		const stopped = await restored.tool.execute(`${id}-control`, { jobId: queued.result.details.jobId, [action]: true }, undefined, undefined, testCtx);
+		const stopped = await restored.stop.execute(`${id}-control`, { jobId: queued.result.details.jobId, kill: action === "cancel" }, undefined, undefined, testCtx);
 		assert.equal(stopped.details.ok, false);
 		assert.match(queued.row.render(), /Cancelled/);
 		assert.match(queued.row.render().split("\n")[0], / · 0s$/, "cancellation before start has zero runtime");
@@ -296,31 +292,18 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 		assert.doesNotMatch(failed.row.render(), /no error details/);
 		failedCards.push({ id, ...failed });
 	}
-	// Running control calls have transient activity labels and historical returned receipts.
-	for (const action of ["wait", "wrap"]) {
-		const args = { jobId: blocker.result.details.jobId, timeoutMs: 1, ...(action === "wrap" ? { wrap: true } : {}) };
-		const r = row(restored.tool, `running-${action}`, args); const progress: string[] = [];
-		const returned = await restored.tool.execute(`running-${action}`, args, undefined, (next: any) => { r.update(next); progress.push(r.render()); }, testCtx);
-		r.update(returned, false);
-		assert.ok(progress.some((text) => text.includes(action === "wrap" ? "wrapping up" : "waiting")));
-		assert.match(r.render(), action === "wrap" ? /wrap requested/ : /running at check/);
-		assert.doesNotMatch(r.render(), /Task:|grok|Recent tools/);
-	}
-
-	// Foreground error results use the returned tool details rather than the live card.
-	const beforeForeground = runs.length;
-	const foregroundLaunch = launch(restored.tool, "foreground-failure", { background: false, timeoutMs: 2000 });
-	await untilRun(() => runs.length === beforeForeground + 1);
-	runs.at(-1)!.resolve({ text: "", stderrTail: "", stopReason: "hard_timeout", exitCode: 1 });
-	const foreground = await foregroundLaunch;
-	assert.equal(foreground.result.details.ok, false);
-	assert.match(foreground.row.render(), /hard_timeout/);
+	// A wrap-up request on a running job returns a compact receipt.
+	const wrapArgs = { jobId: blocker.result.details.jobId };
+	const wrapRow = row(restored.stop, "running-wrap", wrapArgs);
+	assert.match(wrapRow.render(), /wrapping up/);
+	wrapRow.update(await restored.stop.execute("running-wrap", wrapArgs, undefined, undefined, testCtx), false);
+	assert.match(wrapRow.render(), /wrap requested/);
+	assert.doesNotMatch(wrapRow.render(), /Task:|grok|Recent tools/);
 
 	// A failed persistence observer must not change outcomes or suppress accounting.
 	failPersistence = true;
 	const noSave = await launch(restored.tool, "no-save"); runs.at(-1)!.resolve(success);
-	const noSaveResult = await restored.tool.execute("no-save-collect", { jobId: noSave.result.details.jobId }, undefined, undefined, testCtx);
-	assert.equal(noSaveResult.details.ok, true);
+	for (let attempt = 0; attempt < 200 && !/Finished/.test(noSave.row.render()); attempt++) await new Promise((r) => setTimeout(r, 5));
 	assert.match(noSave.row.render(), /○ Finished · needs validation/);
 	assert.match(noSave.row.render(), /Could not save delegate display state/);
 	failPersistence = false;

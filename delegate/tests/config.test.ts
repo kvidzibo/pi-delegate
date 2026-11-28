@@ -40,10 +40,9 @@ test("shipped config parses four agents", () => {
 	assert.equal(config.maxConcurrent, 8);
 	assert.equal(config.maxLocalConcurrent, 1);
 	assert.equal(config.maxQueued, 16);
-	assert.equal(config.checkIntervalMs, 60000);
+	assert.equal(config.maxOutputBytes, 32768);
 	assert.equal(config.hardTimeoutMs, 0);
 	assert.equal("responseTemplate" in config.agents.recon, false);
-	assert.equal("saveToFile" in config.agents.recon, false);
 	assert.equal("offline" in config.agents.recon, false);
 	assert.equal("offline" in config.agents.implement, false);
 	assert.ok(config.agents.implement.tools.includes("edit"));
@@ -104,19 +103,15 @@ test("user overlay overrides one model", () => {
 	const responseTemplate = "  Summary:\n{{literal}}\n";
 	const output = mergeDelegateConfig(merged, { agents: { recon: { responseTemplate, saveToFile: true } } }, "output.json");
 	assert.equal(output.agents.recon.responseTemplate, responseTemplate);
-	assert.equal(output.agents.recon.saveToFile, true);
+	assert.equal("saveToFile" in output.agents.recon, false, "the retired option is ignored, not refused");
 	assert.deepEqual(mergeDelegateConfig(output, { agents: { recon: { model: "hosted/other" } } }, "model.json").agents.recon,
 		{ ...output.agents.recon, model: "hosted/other" });
 	const blank = mergeDelegateConfig(output, { agents: { recon: { responseTemplate: "" } } }, "blank.json");
 	assert.equal(blank.agents.recon.responseTemplate, "");
-	assert.equal(blank.agents.recon.saveToFile, true);
 	assert.equal("speed" in output.agents.recon, false);
 	const fast = mergeDelegateConfig(output, { agents: { recon: { speed: "fast" } } }, "fast.json");
 	assert.equal(mergeDelegateConfig(fast, { agents: { recon: { model: "hosted/other" } } }, "speed-model.json").agents.recon.speed, "fast");
 	assert.equal(mergeDelegateConfig(fast, { agents: { recon: { speed: "standard" } } }, "standard.json").agents.recon.speed, "standard");
-	const off = mergeDelegateConfig(output, { agents: { recon: { saveToFile: false } } }, "off.json");
-	assert.equal(off.agents.recon.saveToFile, false);
-	assert.equal(off.agents.recon.responseTemplate, responseTemplate);
 	const schema = { type: "object", properties: { summary: { type: "string" } }, required: ["summary"], additionalProperties: false };
 	const typed = mergeDelegateConfig(output, { agents: { recon: { responseSchema: schema, responseRepairAttempts: 0 } } }, "schema.json");
 	assert.deepEqual(typed.agents.recon.responseSchema, schema);
@@ -268,7 +263,6 @@ test("broken shipped invariants refused", () => {
 	}
 	for (const [field, values, expected] of [
 		["responseTemplate", [null, true, 42, [], {}], /responseTemplate.*string/],
-		["saveToFile", [null, "true", 1, [], {}], /saveToFile.*boolean/],
 		["responseSchemaEnabled", [null, "false", 0, [], {}], /responseSchemaEnabled.*boolean/],
 		["speed", [null, "priority", "Fast", true, 1, []], /speed \(one of standard\|fast\|ultrafast\)/],
 		["responseSchema", ["{}", 1, [], { type: "strnig" }, { unknownKeyword: true }, { $async: true }, { $ref: "https://example.com/schema" }], /responseSchema/],

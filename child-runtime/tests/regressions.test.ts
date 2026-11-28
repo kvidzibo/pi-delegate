@@ -143,7 +143,7 @@ test("prompt rejection releases the local scheduler slot", async (t) => {
 	const proc = mockChild();
 	const scheduler = new JobScheduler({ maxConcurrent: 2, maxLocalConcurrent: 1, maxQueued: 2 });
 	t.after(async () => { proc.close(1); await scheduler.shutdown(); });
-	const base = { kind: "recon" as const, model: "test/model", local: true, task: "t", timeoutMs: 1000 };
+	const base = { kind: "recon" as const, model: "test/model", local: true, task: "t" };
 	const first = scheduler.enqueue({ ...base, run: (_job, signal) => runMockPiChild(childInput({ spawnFn: () => proc, signal })) });
 	const second = scheduler.enqueue({ ...base, run: async () => ({ text: "next", exitCode: 0, stderrTail: "" }) });
 	assert.equal(second.status, "queued");

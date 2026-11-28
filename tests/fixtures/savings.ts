@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { trackFinished } from "./finished.ts";
 import { getAgentDir, SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -21,11 +22,11 @@ export async function savingsProbe(pi: ExtensionAPI, ctx: ExtensionCommandContex
 		localAlternatives: { [s.profile.key.localModel]: { model: s.profile.key.alternativeModel, thinking: s.profile.key.alternativeThinking } },
 	}));
 	const previous = process.env.PI_DELEGATE_SKIP_USER_CONFIG;
-	const api = { ...pi, registerTool: (t: any) => { tool = t; }, registerCommand: (name: string, command: any) => commands.set(name, command),
-		registerMessageRenderer: () => {}, on: (event: string, handler: Function) => handlers.set(event, handler) } as unknown as ExtensionAPI;
+	const { api, finished } = trackFinished({ ...pi, registerTool: (t: any) => { if (t.name === "delegate") tool = t; }, registerCommand: (name: string, command: any) => commands.set(name, command),
+		registerMessageRenderer: () => {}, sendMessage: () => {}, on: (event: string, handler: Function) => handlers.set(event, handler) });
 	try {
 		process.env.PI_DELEGATE_SKIP_USER_CONFIG = "0";
-		delegate(api, async input => {
+		delegate(api as unknown as ExtensionAPI, async input => {
 			const child = SessionManager.open(input.sessionFile);
 			const m: any = { role: "assistant", api: "openai-completions", provider: "local-qwen38", model: "qwen38-q4km", content: [{ type: "text", text: "answer" }],
 				timestamp: 1, stopReason: "stop", usage: { input: 100, output: 20, cacheRead: 100, cacheWrite: 0, totalTokens: 220, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
@@ -37,8 +38,8 @@ export async function savingsProbe(pi: ExtensionAPI, ctx: ExtensionCommandContex
 			lookups++; assert.equal(`${provider}/${id}`, s.profile.key.alternativeModel); return { cost: pricing };
 		} }, ui: { ...ctx.ui, setStatus: (_k: string, text: string) => statuses.push(text), notify: (text: string) => notices.push(text), select: async (report: string) => { notices.push(report); return undefined; } } };
 		await handlers.get("session_start")!({}, testCtx);
-		const result = await tool.execute("pricing-probe", { task: "Mock recon", kind: "recon", background: false }, undefined, undefined, testCtx);
-		assert.equal(result.details.ok, true); assert.equal(lookups, 1);
+		const result = await tool.execute("pricing-probe", { task: "Mock recon", kind: "recon" }, undefined, undefined, testCtx);
+		assert.equal((await finished(result.details.jobId)).ok, true); assert.equal(lookups, 1);
 		assert.match(statuses.at(-1)!, /^⑂ 220\|100%\|~<\$0.001$/);
 		const entriesBefore = ctx.sessionManager.getEntries().length;
 		await commands.get("pi-delegate").handler("stats rebuild", testCtx);

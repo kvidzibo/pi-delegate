@@ -11,17 +11,8 @@ const event = (id: string, name = "bash", args?: unknown): any => ({
 });
 
 test("checkpoints count rounds, bound projected evidence and preserve at-most-once lifecycle without forcing continuation", async () => {
-	const poll = event("poll", "delegate", { jobId: "d0001", timeoutMs: 0 });
-	assert.equal(checkpointRound(poll), false);
-	assert.equal(checkpointRound(event("wrap", "delegate", { jobId: "d0001", wrap: true })), true);
-	const batch = event("batch", "codemode", { code: "tools.delegate({jobId:'d0001'})" });
-	batch.toolResults = [{ toolCallId: "batch", nestedCalls: { complete: true, calls: [{ name: "delegate", arguments: { jobId: "d0001" } }] } }];
-	assert.equal(checkpointRound(batch), false);
-	batch.toolResults[0].nestedCalls.complete = false;
-	assert.equal(checkpointRound(batch), true, "An incomplete record must not hide actual work");
-	batch.toolResults[0].nestedCalls.calls.push({ name: "read", arguments: { path: "code.ts" } });
-	batch.toolResults[0].nestedCalls.complete = true;
-	assert.equal(checkpointRound(batch), true);
+	assert.equal(checkpointRound(event("stop", "delegate_stop", { jobId: "d0001" })), true);
+	assert.equal(checkpointRound({ message: { role: "assistant", content: [{ type: "text", text: "done" }] } } as any), false);
 	const packetEvent = event("a");
 	packetEvent.context.contextEntries = [
 		{ sourceEntry: { id: "user" }, messages: [{ role: "user", content: "Fix the existing parser only. " + "x".repeat(30000) }] },
@@ -59,7 +50,6 @@ test("checkpoints count rounds, bound projected evidence and preserve at-most-on
 	handlers.get("session_start")!({}, ctx);
 	await handlers.get("turn_end")!(event("a"), ctx);
 	await handlers.get("turn_end")!(event("a"), ctx); // Duplicate boundary.
-	await handlers.get("turn_end")!(poll, ctx);
 	assert.equal(launched, 0);
 	// Reload between actions preserves the count, but does not start a check.
 	handlers = make(); handlers.get("session_start")!({}, ctx);

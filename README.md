@@ -34,10 +34,10 @@ Ask Pi:
 
 ```text
 Delegate a background recon to find this repo's test files and test commands.
-Do not edit files. Collect the result when it finishes.
+Do not edit files.
 ```
 
-By default, spawns return a job ID immediately; the parent can wait, peek, request wrap-up or cancel with it. `timeoutMs` limits waiting, not runtime. **Esc interrupting the parent also cancels its running and queued delegates, including background jobs.** Active jobs appear above the editor and finished results in the transcript, marked **needs validation**; **Ctrl+O** expands them.
+Every delegate runs in the background: the tool returns a job ID at once, and the result arrives later as a message that resumes the parent. The parent can ask a child to wrap up, or kill it, with `delegate_stop`. **Esc interrupting the parent also cancels its running and queued delegates.** Active jobs appear above the editor and finished results in the transcript, marked **needs validation**; **Ctrl+O** expands them.
 
 | Command | Purpose |
 |---|---|
@@ -54,7 +54,7 @@ Settings save to `~/.pi/agent/delegate.json` and affect future jobs only. Manual
 Optional features, all off by default and set per role unless noted:
 
 - [Speed](delegate/README.md#speed): `fast`/`ultrafast` OpenAI Codex service tiers, using more plan allowance.
-- [Response template and Save to file](delegate/README.md#response-templates-and-files): guide the final response, or return a temporary file path instead of the body.
+- [Response template](delegate/README.md#response-templates): guide the final response.
 - [Response schema](delegate/README.md#json-schema-validation): enforce JSON output with local validation and bounded repairs. It checks structure, not correctness. The `implement` role ships a report schema that is off until you set `responseSchemaEnabled: true`.
 - [Completion hook](delegate/README.md#completion-hooks): run a trusted executable with the terminal result, with your permissions. The [review-comment example](examples/review-comment/README.md) drafts review comments without publishing.
 - [Automatic checkpoints](delegate/README.md#automatic-checkpoints): a global setting, not per role. A tool-free advisor role comments on all main-agent work every 10 or 20 action rounds. **It sends conversation and tool excerpts, which may contain sensitive data, to the advisor's provider.** Feedback is advisory, not a review or approval gate.

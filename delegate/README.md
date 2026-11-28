@@ -1,6 +1,6 @@
 # Delegate
 
-The extension provides the `delegate` tool, Roles editor, model picker, job controls and usage reports. Start with the [project README](../README.md) for installation, roles and safety limits; see [migration notes](../MIGRATION.md) when upgrading.
+The extension provides the `delegate` and `delegate_stop` tools, Roles editor, model picker, job controls and usage reports. Start with the [project README](../README.md) for installation, roles and safety limits; see [migration notes](../MIGRATION.md) when upgrading.
 
 ## Configuration
 
@@ -52,7 +52,6 @@ Role names match `[a-z][a-z0-9_-]{0,63}`. New roles require nonempty `model` and
 | `responseSchema` | Omitted/`null`: no validation; a draft-07 object or boolean enables JSON validation |
 | `responseSchemaEnabled` | Omitted/`true`: a configured schema applies; `false` keeps the schema but runs the role as if it had none |
 | `responseRepairAttempts` | `2`; integer `0`–`2`, additional attempts after the initial response |
-| `saveToFile` | `false`: return the response inline |
 | `completionHook` | Omitted/`null`: disabled; `{ command: [...], timeoutMs: 10000 }` runs after termination |
 
 - Omitted overlay fields inherit the existing role's values. Tool arrays replace rather than extend; shipped roles keep their explicit tool restrictions unless overridden.
@@ -114,34 +113,26 @@ The advisor role is not shipped: create it in **Roles** first. It must be enable
 
 **Privacy/cost:** opting in sends conversation and tool excerpts to the advisor's provider and records them in the private, indefinitely retained delegate archives. Excerpts may contain secrets; there is no guaranteed redaction. Each check incurs the role's normal model cost and latency.
 
-- **Counting:** a round is one assistant response with tool calls; parallel tools and a `codemode` batch count once. Failed tool attempts count; delegate waits/peeks do not. Mixed or incompletely recorded batches count conservatively. All tool-using work counts, not just implementation.
+- **Counting:** a round is one assistant response with tool calls; parallel tools and a `codemode` batch count once. Failed tool attempts count. Mixed or incompletely recorded batches count conservatively. All tool-using work counts, not just implementation.
 - **Packet:** recent request/clarification text, tool calls/results, assistant statements and previous checkpoint feedback from the current model-visible session, respecting context edits and compaction. It is capped at 20,000 characters or `maxTaskChars`, whichever is smaller, with labelled omissions, and excludes thinking, images, system prompts and tool-result metadata.
 - **Evidence limits:** the advisor does not discover repositories, read referenced files or collect diffs. Its evidence can be incomplete, particularly after compaction.
-- **Feedback:** the main agent waits for the advisor, then feedback appears in the transcript and main-agent context, capped at 6,000 characters; saved-to-file replies are read by the harness for delivery. It is unverified advice, not authorization, mandatory acknowledgement, a final review or proof the agent acted on it.
+- **Feedback:** the main agent waits for the advisor, then feedback appears in the transcript and main-agent context, capped at 6,000 characters. It is unverified advice, not authorization, mandatory acknowledgement, a final review or proof the agent acted on it.
 - **Failure:** missing, disabled or incompatible roles and advisor failures produce an unavailable message, and normal work continues. Checks wait up to `defaultTimeoutMs` including queue time, then request cancellation. There is no retry.
 - **Lifecycle:** the counter resets when the main agent settles and follows the active session branch across reload/resume. An interrupted check is not replayed. Parent cancellation/shutdown cancels the advisor. Child agents never run checkpoints.
 
 Active checks appear in Jobs; usage is included in Stats.
 
-## Response templates and files
+## Response templates
 
 `responseTemplate` is free-form text appended to the role's system prompt as final-response instructions. Markdown headings and tables work; there is no placeholder substitution or enforcement. Blank text disables it.
 
 ```json
 { "agents": { "review": {
-  "responseTemplate": "Use one row per finding; if none, say No findings. Do not invent resolutions or commits.\n\n| # | Severity | Finding | Resolution |\n|---|---|---|---|\n| 1 | High | <finding> | <actual resolution or unresolved> |",
-  "saveToFile": true
+  "responseTemplate": "Use one row per finding; if none, say No findings. Do not invent resolutions or commits.\n\n| # | Severity | Finding | Resolution |\n|---|---|---|---|\n| 1 | High | <finding> | <actual resolution or unresolved> |"
 } } }
 ```
 
-`saveToFile` works independently of the template or schema. After a worker finishes, the harness (not the worker) writes the returned text to a unique private `pi-delegate-result-*` directory under the OS temporary directory, as `response.json` for validated JSON and `response.md` otherwise.
-
-- The parent receives the path instead of the body, also as `details.responseFile`; repeated collection returns the same path.
-- Nonempty failure/partial results are saved too, without changing their failure status. Empty results produce no file. A save failure reports a warning and falls back to inline text.
-- Without a schema, files include wrap follow-ups and truncation notices; the `maxOutputBytes` limit still applies. Native session archives retain recorded history.
-- Directories are `0700` and files `0600`. The extension never deletes them, but OS cleanup may; copy important reports elsewhere.
-
-All response settings are captured when the job is accepted.
+Responses always reach the parent inline, up to `maxOutputBytes` (32 KiB by default). A longer response without a schema is truncated with a marker and the path of the native session, which retains the full text; a schema role must shorten its JSON instead (see [JSON Schema validation](#json-schema-validation)).
 
 ## JSON Schema validation
 
@@ -165,9 +156,9 @@ In **Roles → Response schema**, paste a complete JSON Schema. Syntax and schem
 - **Shipped implement schema:** the `implement` role ships a structured report schema with `responseSchemaEnabled: false`, so it returns the Markdown checklist. Enable it with **Response schema enabled** in Roles or `{ "agents": { "implement": { "responseSchemaEnabled": true } } }`. An overlay that sets its own `responseSchema` without `responseSchemaEnabled` keeps that schema enabled.
 - **Schema support:** requires Pi 1.5.0+. Ajv uses strict draft-07 validation, all errors and standard `ajv-formats` formats, without coercion, defaults or property removal. Self-contained `$ref` references work; unresolved external references, async schemas and unsupported keywords/drafts are rejected. `false` rejects everything; use `null` to disable an inherited schema.
 - **Template:** the schema replaces template instructions while enabled, without deleting the saved template. The model must return one JSON value without fences or prose.
-- **Repairs:** validation runs before truncation/saving. Invalid or oversized output gets precise feedback in the same child session, with tools disabled and calls blocked; a tool call during repair fails the job. Repairs share the original time limit, capacity slot and usage accounting. Cancellation, provider errors and token-limit failures are not retried as format errors.
+- **Repairs:** validation runs before truncation. Invalid or oversized output gets precise feedback in the same child session, with tools disabled and calls blocked; a tool call during repair fails the job. Repairs share the original time limit, capacity slot and usage accounting. Cancellation, provider errors and token-limit failures are not retried as format errors.
 - **Result:** the parent independently checks the final response. Only the latest validated JSON is returned, including after a wrap request; earlier attempts remain in the native session.
-- **Failure:** exhausted repairs, missing settlement or JSON above `maxOutputBytes` fail with `response-format` and bounded diagnostics; truncated JSON is never returned as success. Failure diagnostics save as `response.md`. If saving fails, validated JSON stays inline with a separate warning.
+- **Failure:** exhausted repairs, missing settlement or JSON above `maxOutputBytes` fail with `response-format` and bounded diagnostics; truncated JSON is never returned as success.
 - **Snapshot:** schema, retry count and output limit are saved privately at acceptance in `response-format.json` beside the archived prompt.
 
 Validation establishes structure, not truth or task completion. Schemas are trusted user configuration, not a sandbox.
@@ -201,17 +192,17 @@ The hook receives one version-1 JSON value followed by a newline on stdin:
 | `model`, `requestedModel`, `reasoning` | Observed/result model, configured model and accepted thinking level |
 | `cwd`, `durationMs` | Job directory and archived worker duration, excluding the hook |
 | `parentSessionId`, `toolCallId` | Originating session and invocation |
-| `paths` | Archive `dir`, `metadata`, `session`, `prompt`, `task`; optional saved response as `response` (otherwise null) |
+| `paths` | Archive `dir`, `metadata`, `session`, `prompt`, `task` |
 | `recordingError` | Recording warning or null |
 | `response.text` | Returned response or failure diagnostics; empty when no response exists |
 | `response.schemaValidated` | True only for successful, schema-validated JSON |
 | `response.json` | Parsed JSON, present only when `schemaValidated` is true |
 
-Hooks work without **Save to file** or a response schema. A `done` status or validated schema is not a review approval.
+Hooks work without a response schema. A `done` status or validated schema is not a review approval.
 
 ### Execution and delivery
 
-- **Asynchronous:** worker capacity is released before the hook starts, and collection can return **Completion hook: running**; collect again for its final status.
+- **Asynchronous:** worker capacity is released before the hook starts, and the result message waits for it, so the parent sees the hook's final status with the result.
 - **Status:** `succeeded`, `failed` or `timed_out` appears separately in receipts, cards and archived metadata, and never changes worker status or response text.
 - **Output:** stdout is discarded; the last 4 KiB of stderr is kept in hook metadata. Do not print secrets.
 - **Timeout:** kills the hook process group on POSIX (the direct process on Windows). Scripts should finish their work before exiting, not launch background services.
@@ -259,31 +250,33 @@ Extensions may query delegate activity with `pi.events.emit('delegate:query-busy
 { "kind": "recon", "task": "Find test files and test commands; report paths and do not edit." }
 ```
 
-Spawning requires non-empty `kind` and `task`. Spawns default to `background: true` and return a job ID immediately; `background: false` waits for completion or the initial `timeoutMs` budget. Optional `cwd` selects an existing directory, relative to the parent's cwd. Null, empty and whitespace-only optional arguments count as omitted; `false` and `0` keep their meanings.
+`delegate` requires non-empty `kind` and `task`, starts the child in the background and returns a job ID at once. Optional `cwd` selects an existing directory, relative to the parent's cwd. Null, empty and whitespace-only optional arguments count as omitted.
+
+`delegate_stop` controls a job:
 
 | Action | Arguments |
 |---|---|
-| Wait / collect | `{ "jobId": "d0001" }` |
-| Peek | `{ "jobId": "d0001", "timeoutMs": 0 }` |
-| Request wrap-up | `{ "jobId": "d0001", "wrap": true }` |
-| Cancel | `{ "jobId": "d0001", "cancel": true }` |
+| Request wrap-up | `{ "jobId": "d0001" }` |
+| Kill | `{ "jobId": "d0001", "kill": true }` |
 
-- **Waiting:** `timeoutMs` is a wait budget, **not a kill timeout**; foreground expiry leaves the child running in the background. Each collection starts a fresh quiet interval (60 seconds by default) that child events restart. `quietForMs` reports actual child inactivity, not time spent waiting. Completion notices are previews only; collect again for the final result.
-- **Wrap:** advisory. It asks the child to finish without interrupting its current turn or tools; wrapping a queued job cancels it. For a suspected stall, wrap, wait again, then inspect a fresh peek before cancelling. Silence alone does not prove a stall; a check-in on a child that has been quiet for a full interval carries this guidance as a separate block.
-- **Stopping:** cancel stops the child, and shutdown stops all outstanding jobs. The `hardTimeoutMs` setting limits runtime; `0` (default) disables it.
-- **Parent interrupt:** **Esc interrupting the parent cancels all its running and queued delegates**, including background jobs and jobs from earlier turns, and suppresses their completion notices. An interrupted foreground wait is not promoted to background. Until child cleanup finishes, receipts report `cancellationRequested: true`, remain nonterminal and retain capacity. Normal parent completion, wait timeouts and dismissing a menu with Esc leave background jobs running.
-- **Limits:** timer arguments and configuration must not exceed 2,147,483,647 ms.
+- **Result:** when a child ends, one message carries its whole result to the parent and resumes it. A busy parent receives it once it is idle, one message per child. There is nothing to wait for, poll or collect.
+- **Modes:** with a UI (TUI, RPC) the message is a follow-up that starts a new turn. Without one (print, JSON) the parent's run stays open until every child has reported, continuing once per result.
+- **Check-ins:** an idle parent receives a short status message for each child still running after 5 minutes, then every 5 minutes: elapsed and quiet time, recent tools and the current one. After a wrap-up request the interval is 1 minute. A busy parent is never interrupted.
+- **Wrap:** advisory. It asks the child to finish and report without interrupting its current turn or tools; wrapping a queued job cancels it. Silence alone does not prove a stall.
+- **Kill:** stops the child at once; its outcome is returned by `delegate_stop` itself, with no later message. Shutdown stops all outstanding jobs. The `hardTimeoutMs` setting limits runtime; `0` (default) disables it.
+- **Parent interrupt:** **Esc interrupting the parent cancels all its running and queued delegates**, including jobs from earlier turns. Their results do not restart the parent: they join the context at the user's next prompt. Until child cleanup finishes, cancelled jobs retain capacity. Normal parent completion and dismissing a menu with Esc leave jobs running.
+- **Limits:** timer configuration must not exceed 2,147,483,647 ms.
 
 ## Results and history
 
 Compact cards and receipts read `d0001 · implement · ● Running · Luna · high · 1m 23s`: job ID, role, status, model alias, thinking level and runtime (or `queued 12s`). **Ctrl+O** expands the full model, output, recent tools and archive paths.
 
 - **Finished cards** keep the recorded duration and say `needs validation`: the parent must check the result. Finished and cancelled cards are neutral; failures are red. Failed/cancelled rows show the task and last recorded tool.
-- **Previews:** tasks wrap to two lines with an ellipsis; clipped results show the hidden line count. Saved-response paths appear only when expanded.
-- **Timing:** completed results expose `durationMs` and a readable `Duration` (for example `4m 36s`), matching the archived `metadata.json`. It excludes queue wait and is zero if cancelled before starting; use archived timing when a result is unavailable. Check receipts freeze elapsed runtime (or queue time) and, after the first check, the interval since the previous one.
+- **Previews:** tasks wrap to two lines with an ellipsis; clipped results show the hidden line count. 
+- **Timing:** completed results expose `durationMs` and a readable `Duration` (for example `4m 36s`), matching the archived `metadata.json`. It excludes queue wait and is zero if cancelled before starting; use archived timing when a result is unavailable.
 - **Generation rate:** running cards show an approximate `~tg 42.0/s`; finished headers and stats show the run average. Local models are timed from the first generated token. Hosted models are timed from the start of each reply, which includes network and prompt-processing time, so treat the rate as a lower bound; it stays low during hidden reasoning.
 - **Check reuse:** successful results from jobs accepted with `write`, `edit` or wildcard tools include a separate block with the conditions for reusing a slow check the child reports as passed.
-- **Receipts:** returned answers are capped; inspect the native session for more. Capability receipts describe configured tools, not verified availability or sandboxing. Outcome receipts describe execution, not task correctness.
+- **Receipts:** returned answers are capped at `maxOutputBytes`; a truncated result names the native session to inspect. Capability receipts describe configured tools, not verified availability or sandboxing. Outcome receipts describe execution, not task correctness.
 
 | Command | Shows |
 |---|---|

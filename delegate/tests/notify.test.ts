@@ -5,10 +5,10 @@ import {
 	NOTIFY_CUSTOM_TYPE,
 	NOTIFY_PREVIEW_MAX,
 	NotifyGate,
+	buildCheckInPayload,
 	buildNotifyPayload,
 	notifyPreview,
 	paintNotify,
-	shouldConsume,
 } from "../notify.ts";
 
 function snap(over: Partial<JobSnapshot> = {}): JobSnapshot {
@@ -31,14 +31,15 @@ function fakeTimers(): {
 	api: { setTimeout: (fn: () => void, ms: number) => unknown; clearTimeout: (id: unknown) => void };
 	flush: () => void;
 	pending: number;
+	delays: number[];
 } {
-	const queued: Array<{ id: number; fn: () => void }> = [];
+	const queued: Array<{ id: number; fn: () => void; ms: number }> = [];
 	let seq = 0;
 	return {
 		api: {
-			setTimeout: (fn) => {
+			setTimeout: (fn, ms) => {
 				seq += 1;
-				queued.push({ id: seq, fn });
+				queued.push({ id: seq, fn, ms });
 				return seq;
 			},
 			clearTimeout: (id) => {
@@ -53,17 +54,13 @@ function fakeTimers(): {
 		get pending() {
 			return queued.length;
 		},
+		get delays() {
+			return queued.map(item => item.ms);
+		},
 	};
 }
 
-test("shouldConsume only terminal snapshots", () => {
-	assert.equal(shouldConsume({ status: "queued" }), false);
-	assert.equal(shouldConsume({ status: "running" }), false);
-	assert.equal(shouldConsume({ status: "done" }), true);
-	assert.equal(shouldConsume({ status: "failed" }), true);
-});
-
-test("preview truncates and success display is false", () => {
+test("the notice carries the whole answer; preview truncates and success display is false", () => {
 	const long = "x".repeat(NOTIFY_PREVIEW_MAX + 20);
 	const payload = buildNotifyPayload(snap({ answer: long }));
 	assert.equal(payload.customType, NOTIFY_CUSTOM_TYPE);
@@ -71,8 +68,16 @@ test("preview truncates and success display is false", () => {
 	assert.equal(payload.details.failed, false);
 	assert.ok(payload.details.preview.endsWith("…"));
 	assert.ok(payload.details.preview.length <= NOTIFY_PREVIEW_MAX);
-	assert.match(payload.content, /bg d0001 done/);
-	assert.match(payload.content, /Use jobId to collect the full result/);
+	assert.match(payload.content, /^delegate d0001 done · recon → /);
+	assert.ok(payload.content.includes(long));
+	const cut = buildNotifyPayload(snap({ answer: "head\n\n[truncated 9 bytes]", archive: { runId: "r", sessionFile: "/archive/session.jsonl" },
+		completionHook: { status: "succeeded", durationMs: 1, exitCode: 0 } }));
+	assert.match(cut.content, /\[truncated 9 bytes\]\n\nFull session: \/archive\/session\.jsonl\n\nCompletion hook: succeeded/);
+	// Small caps leave shorter or clipped markers; each still names the session.
+	for (const answer of ["cause [truncated]", "[Responses truncated; see archived session.]\nlast", "[Responses truncated; see archiv"]) {
+		assert.match(buildNotifyPayload(snap({ answer, archive: { runId: "r", sessionFile: "/archive/session.jsonl" } })).content, /\n\nFull session: \/archive\/session\.jsonl/);
+	}
+	assert.doesNotMatch(buildNotifyPayload(snap({ archive: { runId: "r", sessionFile: "/archive/session.jsonl" } })).content, /Full session/);
 	assert.equal(notifyPreview({ answer: long }).length <= NOTIFY_PREVIEW_MAX, true);
 });
 
@@ -95,18 +100,18 @@ test("exactly-once terminal notification after hold", () => {
 		timers: timers.api,
 	});
 	const done = snap();
-	gate.schedule(done);
-	gate.schedule(done);
+	gate.observe(done);
+	gate.observe(done);
 	assert.equal(sent.length, 0);
 	assert.equal(timers.pending, 1);
 	timers.flush();
 	assert.equal(sent.length, 1);
-	gate.schedule(done);
+	gate.observe(done);
 	assert.equal(timers.pending, 0);
 	assert.equal(sent.length, 1);
 });
 
-test("terminal wait/peek consume suppresses notice", () => {
+test("a consumed job sends no notice", () => {
 	const sent: unknown[] = [];
 	const timers = fakeTimers();
 	const gate = new NotifyGate({
@@ -114,11 +119,11 @@ test("terminal wait/peek consume suppresses notice", () => {
 		isLive: () => true,
 		timers: timers.api,
 	});
-	gate.schedule(snap());
+	gate.observe(snap());
 	gate.consume("d0001");
 	timers.flush();
 	assert.equal(sent.length, 0);
-	gate.schedule(snap());
+	gate.observe(snap());
 	assert.equal(timers.pending, 0);
 });
 
@@ -132,7 +137,7 @@ test("busy parent defers send until idle", () => {
 		isBusy: () => busy,
 		timers: timers.api,
 	});
-	gate.schedule(snap());
+	gate.observe(snap());
 	timers.flush();
 	assert.equal(sent.length, 0);
 	assert.equal(timers.pending, 1);
@@ -143,11 +148,11 @@ test("busy parent defers send until idle", () => {
 	timers.flush();
 	assert.equal(sent.length, 1);
 	assert.equal(timers.pending, 0);
-	gate.schedule(snap());
+	gate.observe(snap());
 	assert.equal(sent.length, 1);
 });
 
-test("collect while parent busy suppresses deferred notice", () => {
+test("consuming while the parent is busy suppresses the deferred notice", () => {
 	const sent: unknown[] = [];
 	const timers = fakeTimers();
 	let busy = true;
@@ -157,7 +162,7 @@ test("collect while parent busy suppresses deferred notice", () => {
 		isBusy: () => busy,
 		timers: timers.api,
 	});
-	gate.schedule(snap());
+	gate.observe(snap());
 	timers.flush();
 	assert.equal(sent.length, 0);
 	assert.equal(timers.pending, 1);
@@ -166,8 +171,24 @@ test("collect while parent busy suppresses deferred notice", () => {
 	busy = false;
 	timers.flush();
 	assert.equal(sent.length, 0);
-	gate.schedule(snap());
+	gate.observe(snap());
 	assert.equal(timers.pending, 0);
+});
+
+test("an interrupted parent gets results silently and no check-ins", () => {
+	const sent: Array<[string, boolean]> = [];
+	const timers = fakeTimers();
+	const gate = new NotifyGate({ send: (payload, silent) => sent.push([payload.details.jobId, silent]), isLive: () => true, isBusy: () => true,
+		current: () => snap({ status: "running" }), maxOutputBytes: 64, timers: timers.api });
+	gate.observe(snap({ status: "running" }));
+	gate.silence("d0001");
+	assert.equal(timers.pending, 0);
+	gate.observe(snap({ status: "running" }));
+	assert.equal(timers.pending, 0);
+	gate.observe(snap({ status: "failed", failed: true, stopReason: "aborted", answer: "Cancelled" }));
+	timers.flush();
+	assert.deepEqual(sent, [["d0001", true]]);
+	assert.match(buildNotifyPayload(snap({ answer: "x".repeat(200) }), 64).content, /\[truncated \d+ bytes\]/);
 });
 
 test("isBusy throw still sends", () => {
@@ -181,25 +202,70 @@ test("isBusy throw still sends", () => {
 		},
 		timers: timers.api,
 	});
-	gate.schedule(snap());
+	gate.observe(snap());
 	timers.flush();
 	assert.equal(sent.length, 1);
 });
 
-test("pending peek does not consume", () => {
-	assert.equal(shouldConsume(snap({ status: "running" })), false);
-	const sent: unknown[] = [];
+test("the result waits for a running completion hook", () => {
+	const sent: ReturnType<typeof buildNotifyPayload>[] = [];
 	const timers = fakeTimers();
-	const gate = new NotifyGate({
-		send: (payload) => sent.push(payload),
-		isLive: () => true,
-		timers: timers.api,
-	});
-	gate.schedule(snap({ status: "running" }));
+	const gate = new NotifyGate({ send: (payload) => sent.push(payload), isLive: () => true, timers: timers.api });
+	gate.observe(snap({ completionHook: { status: "running", durationMs: 0 } }));
 	assert.equal(timers.pending, 0);
-	gate.schedule(snap());
+	assert.equal(gate.hasPending(), false);
+	gate.observe(snap({ completionHook: { status: "failed", durationMs: 1, exitCode: 2 } }));
+	assert.equal(gate.hasPending(), true);
+	timers.flush();
+	assert.match(sent[0].content, /Completion hook: failed \(exit 2\)/);
+});
+
+test("an idle parent is checked in on a running child, sooner after a wrap-up request", () => {
+	const sent: ReturnType<typeof buildNotifyPayload>[] = [];
+	const timers = fakeTimers();
+	let busy = false;
+	let current = snap({ status: "running", answer: undefined, startedAt: 0, quietForMs: 4000,
+		activity: [{ mark: "✓", name: "read", args: "a.ts" }], current: { mark: "…", name: "bash", args: "npm test" } });
+	const gate = new NotifyGate({ send: (payload) => sent.push(payload), isLive: () => true, isBusy: () => busy,
+		current: () => current, checkInMs: 300, wrapCheckInMs: 60, holdMs: 2, timers: timers.api });
+	gate.observe({ ...current, status: "queued", startedAt: undefined });
+	assert.deepEqual(timers.delays, [], "queue time is not child runtime");
+	gate.observe(current);
+	gate.observe(current);
+	assert.deepEqual(timers.delays, [300]);
+	assert.equal(gate.hasPending(), false);
+
+	busy = true;
+	timers.flush();
+	assert.equal(sent.length, 0);
+	assert.deepEqual(timers.delays, [2]);
+	busy = false;
 	timers.flush();
 	assert.equal(sent.length, 1);
+	assert.equal(sent[0].display, false);
+	assert.equal(sent[0].content, buildCheckInPayload(current).content);
+	assert.equal(buildCheckInPayload(current, 605_000).content,
+		"delegate d0001 running 10m 5s · recon · quiet 4s\n✓ read a.ts\ncurrent: bash npm test\nKeep waiting or call delegate_stop.");
+	assert.deepEqual(timers.delays, [300]);
+
+	current = { ...current, wrapped: true };
+	gate.observe(current);
+	gate.observe(current);
+	assert.deepEqual(timers.delays, [60]);
+	timers.flush();
+	assert.match(sent[1].content, /Wrap-up requested/);
+	assert.deepEqual(timers.delays, [60]);
+
+	current = snap();
+	gate.observe(current);
+	assert.deepEqual(timers.delays, [2]);
+	timers.flush();
+	assert.equal(sent.length, 3);
+	assert.equal(timers.pending, 0);
+
+	gate.observe(snap({ id: "d0002", status: "running" }));
+	gate.consume("d0002");
+	assert.equal(timers.pending, 0);
 });
 
 test("noninteractive and shutdown suppress send", () => {
@@ -211,11 +277,11 @@ test("noninteractive and shutdown suppress send", () => {
 		isLive: () => live,
 		timers: timers.api,
 	});
-	gate.schedule(snap());
+	gate.observe(snap());
 	assert.equal(timers.pending, 0);
 
 	live = true;
-	gate.schedule(snap({ id: "d0002" }));
+	gate.observe(snap({ id: "d0002" }));
 	assert.equal(timers.pending, 1);
 	live = false;
 	gate.shutdown();
@@ -233,7 +299,7 @@ test("send throw is isolated", () => {
 		isLive: () => true,
 		timers: timers.api,
 	});
-	gate.schedule(snap());
+	gate.observe(snap());
 	timers.flush();
 });
 

@@ -1,8 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { assertRepairAttempts, compileResponseSchema, DEFAULT_REPAIR_ATTEMPTS } from "../child-runtime/response-schema.ts";
-import { isFailedChildResult } from "../child-runtime/policy.ts";
 import { Accounting } from "./accounting.ts";
 import type { ArchivedRun, RunIdentity } from "./archive.ts";
 import { describeCapabilities } from "./capabilities.ts";
@@ -40,7 +38,6 @@ export function enqueueDelegate(input: {
 	identity: Omit<RunIdentity, "tools" | "capabilities">;
 	agent: AgentConfig;
 	task: string;
-	timeoutMs: number;
 	background: boolean;
 	config: Pick<DelegateConfig, "hardTimeoutMs" | "maxOutputBytes">;
 	signal?: AbortSignal;
@@ -73,7 +70,7 @@ export function enqueueDelegate(input: {
 		return input.scheduler.enqueue({
 			archive: { runId: archive.data.runId, sessionFile: archive.paths.session }, capabilities, meter: archive.tg,
 			kind: input.identity.kind, model: input.identity.requestedModel, reasoning: agent.thinking, ...(speed ? { speed } : {}),
-			local, task: input.task, timeoutMs: input.timeoutMs,
+			local, task: input.task,
 			...(local ? { resourceGroup: { key: "local-delegate", capacity: 1 } } : {}),
 			background: input.background, cancelOnAbort: input.background ? undefined : input.signal,
 			...(hook ? { onComplete: async (snap: JobSnapshot): Promise<CompletionHookResult> => {
@@ -100,7 +97,7 @@ export function enqueueDelegate(input: {
 						model: snap.model, requestedModel: archive.data.requestedModel, reasoning: agent.thinking,
 						cwd: input.identity.cwd, durationMs: archive.data.durationMs,
 						parentSessionId: archive.data.parentSessionId, toolCallId: archive.data.toolCallId,
-						paths: { ...archive.paths, response: snap.responseFile ?? null },
+						paths: archive.paths,
 						recordingError: snap.recordingError ?? archive.data.recordingError ?? null,
 						response: { text, schemaValidated, ...(schemaValidated ? { json } : {}) },
 					};
@@ -126,21 +123,7 @@ export function enqueueDelegate(input: {
 					});
 				}, childSignal);
 				responseText = result.text;
-				// Saving is harness-owned; never ask the child to write or reveal a path.
-				// Keep empty-output failure semantics and all execution/evidence fields intact.
-				if (!agent.saveToFile || !result.text) return result;
-				let directory: string | undefined;
-				try {
-					directory = mkdtempSync(join(tmpdir(), "pi-delegate-result-"));
-					const responseFile = join(directory, responseSchema != null && !isFailedChildResult(result) ? "response.json" : "response.md");
-					writeFileSync(responseFile, result.text, { encoding: "utf8", mode: 0o600, flag: "wx" });
-					return { ...result, text: `Response saved to: ${responseFile}`, responseFile };
-				} catch (error) {
-					if (directory) { try { rmSync(directory, { recursive: true, force: true }); } catch { /* Best-effort cleanup of this private directory. */ } }
-					const warning = `Could not save response to temporary file: ${error instanceof Error ? error.message : String(error)}`;
-					return { ...result, text: responseSchema != null && !isFailedChildResult(result) ? result.text : `${warning}\n\n${result.text}`,
-						recordingError: [result.recordingError, warning].filter(Boolean).join("\n") };
-				}
+				return result;
 			},
 		});
 	} catch (error) {

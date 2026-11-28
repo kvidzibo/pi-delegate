@@ -76,7 +76,7 @@ for (const content of [[], [{ type: "text", text: "partial answer" }]]) {
 		t.after(() => scheduler.shutdown());
 		const job = scheduler.enqueue({
 			kind: "recon", model: "ollama/qwen3:8b", local: true, task: "cutoff",
-			timeoutMs: 1000, background: true, run: async () => result,
+			background: true, run: async () => result,
 		});
 		const done = await scheduler.wait(job.id);
 		assert.equal(done.status, "failed");
@@ -114,7 +114,7 @@ for (const [provider, model] of [
 		t.after(() => scheduler.shutdown());
 		const job = scheduler.enqueue({
 			kind: "recon", model: `${provider}/pattern`, local: isLocalModel(expected), task: "model",
-			timeoutMs: 1000, run: async () => result,
+			run: async () => result,
 		});
 		const done = await scheduler.wait(job.id);
 		assert.equal(done.model, expected);
