@@ -1,9 +1,15 @@
-import { aliasForModel, type ThemeFg } from "./display.ts";
+import { truncateOutput } from "../child-runtime/policy.ts";
+import { aliasForModel, REUSE_HINT, type ThemeFg } from "./display.ts";
+import { completionHookContent } from "./completion-hook.ts";
+import { outcomeContent } from "./outcomes.ts";
 import type { JobSnapshot } from "./jobs.ts";
 
 export const NOTIFY_HOLD_MS = 200;
 export const NOTIFY_PREVIEW_MAX = 400;
 export const NOTIFY_CUSTOM_TYPE = "delegate-notify";
+/** An idle parent is woken this often while a child runs, and this often once it was asked to wrap up. */
+export const CHECK_IN_MS = 300_000;
+export const WRAP_CHECK_IN_MS = 60_000;
 
 export type NotifyDetails = {
 	jobId: string;
@@ -21,7 +27,8 @@ export type NotifyPayload = {
 	details: NotifyDetails;
 };
 
-export type NotifySend = (payload: NotifyPayload) => void;
+/** `silent` results join the context at the next user prompt without waking the parent. */
+export type NotifySend = (payload: NotifyPayload, silent: boolean) => void;
 
 export type NotifyTimers = {
 	setTimeout: (fn: () => void, ms: number) => unknown;
@@ -45,33 +52,70 @@ export function shouldConsume(snap: Pick<JobSnapshot, "status">): boolean {
 	return snap.status === "done" || snap.status === "failed";
 }
 
-export function buildNotifyPayload(snap: JobSnapshot, max = NOTIFY_PREVIEW_MAX): NotifyPayload {
-	const preview = notifyPreview(snap, max);
-	const status =
-		snap.failed && snap.stopReason && snap.status === "failed"
-			? `failed (${snap.stopReason})`
-			: snap.status;
-	const details: NotifyDetails = {
-		jobId: snap.id,
-		kind: snap.kind,
-		model: snap.model,
-		status,
-		failed: snap.failed,
-		preview,
-	};
+function seconds(ms: number): string {
+	const total = Math.max(0, Math.round(ms / 1000));
+	return total < 60 ? `${total}s` : `${Math.floor(total / 60)}m${total % 60 ? ` ${total % 60}s` : ""}`;
+}
+
+/** Model-facing state of a job: progress while it is active, the answer once terminal. */
+export function statusText(snap: JobSnapshot, now = Date.now()): string {
+	if (snap.status === "queued") {
+		const wait = snap.reason === "resource" ? `Waiting for shared resource${snap.resource ? ` ${snap.resource.key}` : ""}.`
+			: snap.reason === "gpu" ? "Waiting for gpu." : snap.reason === "slot" ? "Waiting for slot." : "Waiting.";
+		return `delegate ${snap.id} queued · ${snap.kind}\n${wait}`;
+	}
+	if (snap.status === "running") {
+		const elapsed = snap.startedAt === undefined ? "" : ` ${seconds(now - snap.startedAt)}`;
+		const lines = [`delegate ${snap.id} running${elapsed} · ${snap.kind} · quiet ${seconds(snap.quietForMs ?? 0)}`];
+		if (snap.cancellationRequested) lines.push("Kill requested; waiting for child cleanup.");
+		if (snap.resource) lines.push(`resource: ${snap.resource.key} · shared capacity ${snap.resource.capacity} · ${snap.resource.state}`);
+		if (snap.resourceError) lines.push(snap.resourceError);
+		if (snap.finalization?.phase === "requested") lines.push("finalization requested; enforcement not yet acknowledged");
+		else if (snap.finalization?.phase === "draining") lines.push(`finalization enforced; ${snap.finalization.activeTools ?? "unknown"} current tools draining`);
+		else if (snap.finalization?.phase === "answering") lines.push("finalization enforced; waiting for the final answer");
+		else if (snap.wrapped) lines.push("Wrap-up requested (current tool may finish first).");
+		const headroom = snap.finalization?.headroom;
+		if (headroom) {
+			lines.push(`context policy: ${headroom.phase}${headroom.inputBytes === undefined ? "" : `; ${headroom.inputBytes}/${headroom.inputLimitBytes} payload bytes`}`);
+			if (headroom.clippedToolResults) lines.push(`tool results shortened in request: ${headroom.clippedToolResults}; native evidence retained`);
+		}
+		for (const item of snap.activity.slice(-3)) lines.push(`${item.mark} ${item.name}${item.args ? ` ${item.args}` : ""}`);
+		if (snap.current) lines.push(`current: ${snap.current.name}${snap.current.args ? ` ${snap.current.args}` : ""}`);
+		return lines.join("\n");
+	}
+	const answer = snap.answer || snap.stderrTail || snap.stopReason || "(no output)";
+	return snap.resourceError ? `${snap.resourceError}\n\n${answer}` : answer;
+}
+
+function notifyDetails(snap: JobSnapshot, status: string): NotifyDetails {
+	return { jobId: snap.id, kind: snap.kind, model: snap.model, status, failed: snap.failed, preview: notifyPreview(snap) };
+}
+
+/** The complete result. The child runtime caps answers too; custom runners may not. */
+export function buildNotifyPayload(snap: JobSnapshot, maxBytes?: number): NotifyPayload {
+	const status = snap.failed && snap.stopReason && snap.status === "failed" ? `failed (${snap.stopReason})` : snap.status;
+	const answer = maxBytes === undefined ? statusText(snap) : truncateOutput(statusText(snap), maxBytes);
+	// Eligibility comes from the tools accepted with the job, not the current role; unlisted or wildcard names may edit.
+	const mayEdit = snap.capabilities?.writeTools.length || snap.capabilities?.omittedTools || snap.capabilities?.tools.some(name => name.includes("*"));
 	const lines = [
-		`bg ${snap.id} ${status}`,
+		`delegate ${snap.id} ${status} · ${snap.kind} → ${aliasForModel(snap.model)}`,
 		"Worker state only; task correctness was not assessed by delegate.",
-		`${snap.kind} → ${aliasForModel(snap.model)} (${snap.model})`,
-		preview,
 		"",
-		"Use jobId to collect the full result.",
+		answer,
+		...(/\n\n\[truncated \d+ bytes\]$/.test(answer) && snap.archive ? ["", `Full session: ${snap.archive.sessionFile}`] : []),
+		...(snap.failed || snap.outcome?.limitations.length ? outcomeContent(snap.outcome).map(block => `\n${block.text}`) : []),
+		...completionHookContent(snap.completionHook).map(block => `\n${block.text}`),
+		...(snap.status === "done" && !snap.failed && mayEdit ? ["", REUSE_HINT] : []),
 	];
+	return { customType: NOTIFY_CUSTOM_TYPE, content: lines.join("\n"), display: snap.failed, details: notifyDetails(snap, status) };
+}
+
+export function buildCheckInPayload(snap: JobSnapshot, now = Date.now()): NotifyPayload {
 	return {
 		customType: NOTIFY_CUSTOM_TYPE,
-		content: lines.join("\n"),
-		display: snap.failed,
-		details,
+		content: `${statusText(snap, now)}\nKeep waiting or call delegate_stop.`,
+		display: false,
+		details: notifyDetails(snap, snap.status),
 	};
 }
 
@@ -90,63 +134,132 @@ export function paintNotify(theme: ThemeFg, details: NotifyDetails, expanded = f
 	return line;
 }
 
+/** Wakes the parent: once with each finished background job's result, and periodically while one keeps running. */
 export class NotifyGate {
 	private readonly consumed = new Set<string>();
 	private readonly sent = new Set<string>();
 	private readonly timers = new Map<string, unknown>();
+	private readonly checkIns = new Map<string, { timer: unknown; wrapped: boolean }>();
+	private readonly silent = new Set<string>();
+	private readonly maxOutputBytes?: number;
 	private readonly holdMs: number;
+	private readonly checkInMs: number;
+	private readonly wrapCheckInMs: number;
 	private readonly send: NotifySend;
 	private readonly isLive: () => boolean;
 	private readonly isBusy: () => boolean;
+	private readonly current: (id: string) => JobSnapshot | undefined;
 	private readonly timersApi: NotifyTimers;
 
 	constructor(input: {
 		send: NotifySend;
 		isLive: () => boolean;
 		isBusy?: () => boolean;
+		/** Latest snapshot for a check-in; omit to disable check-ins. */
+		current?: (id: string) => JobSnapshot | undefined;
+		maxOutputBytes?: number;
 		holdMs?: number;
+		checkInMs?: number;
+		wrapCheckInMs?: number;
 		timers?: NotifyTimers;
 	}) {
 		this.send = input.send;
 		this.isLive = input.isLive;
 		this.isBusy = input.isBusy ?? (() => false);
+		this.current = input.current ?? (() => undefined);
+		this.maxOutputBytes = input.maxOutputBytes;
 		this.holdMs = input.holdMs ?? NOTIFY_HOLD_MS;
+		this.checkInMs = input.checkInMs ?? CHECK_IN_MS;
+		this.wrapCheckInMs = input.wrapCheckInMs ?? WRAP_CHECK_IN_MS;
 		this.timersApi = input.timers ?? {
 			setTimeout: (fn, ms) => setTimeout(fn, ms),
 			clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
 		};
 	}
 
-	schedule(snap: JobSnapshot): void {
-		if (!snap.background) return;
-		if (!shouldConsume(snap)) return;
-		if (this.consumed.has(snap.id) || this.sent.has(snap.id)) return;
-		if (!this.isLive()) return;
+	/** Call on every job change. Completion hooks finish after the job, so the result waits for them. */
+	observe(snap: JobSnapshot): void {
+		if (!snap.background || this.consumed.has(snap.id)) return;
+		if (!shouldConsume(snap)) {
+			if (this.silent.has(snap.id) || !this.isLive()) return;
+			const armed = this.checkIns.get(snap.id);
+			// A wrap-up request restarts the clock at the shorter interval.
+			if (!armed || (snap.wrapped === true && !armed.wrapped)) this.armCheckIn(snap.id, snap.wrapped === true);
+			return;
+		}
+		this.clearCheckIn(snap.id);
+		if (snap.completionHook?.status === "running" || this.sent.has(snap.id) || !this.isLive()) return;
 		this.arm(snap);
 	}
 
+	/** The caller delivers this job's outcome itself. */
 	consume(id: string): void {
 		this.consumed.add(id);
 		this.clearTimer(id);
+		this.clearCheckIn(id);
+	}
+
+	/** The parent run was interrupted: report this job without waking the parent or checking in. */
+	silence(id: string): void {
+		if (this.consumed.has(id) || this.sent.has(id)) return;
+		this.silent.add(id);
+		this.clearCheckIn(id);
+	}
+
+	/** True while a finished job's result still waits for delivery. */
+	hasPending(): boolean {
+		return this.timers.size > 0;
 	}
 
 	shutdown(): void {
 		for (const id of [...this.timers.keys()]) this.clearTimer(id);
+		for (const id of [...this.checkIns.keys()]) this.clearCheckIn(id);
 	}
 
 	private flush(snap: JobSnapshot): void {
 		if (this.consumed.has(snap.id) || this.sent.has(snap.id)) return;
 		if (!this.isLive()) return;
-		if (this.busy()) {
+		const silent = this.silent.has(snap.id);
+		if (!silent && this.busy()) {
 			this.arm(snap);
 			return;
 		}
 		this.sent.add(snap.id);
+		this.deliver(buildNotifyPayload(snap, this.maxOutputBytes), silent);
+	}
+
+	private checkIn(id: string, wrapped: boolean): void {
+		this.checkIns.delete(id);
+		const snap = this.current(id);
+		if (!snap || shouldConsume(snap) || this.consumed.has(id) || !this.isLive()) return;
+		// A busy parent is not interrupted: look again once it may be idle.
+		if (this.busy()) {
+			this.checkIns.set(id, { wrapped, timer: this.timersApi.setTimeout(() => this.checkIn(id, wrapped), this.holdMs) });
+			return;
+		}
+		this.armCheckIn(id, snap.wrapped === true);
+		this.deliver(buildCheckInPayload(snap), false);
+	}
+
+	private deliver(payload: NotifyPayload, silent: boolean): void {
 		try {
-			this.send(buildNotifyPayload(snap));
+			this.send(payload, silent);
 		} catch {
 			/* stale session or sendMessage failure must not break the scheduler */
 		}
+	}
+
+	private armCheckIn(id: string, wrapped: boolean): void {
+		this.clearCheckIn(id);
+		const ms = wrapped ? this.wrapCheckInMs : this.checkInMs;
+		this.checkIns.set(id, { wrapped, timer: this.timersApi.setTimeout(() => this.checkIn(id, wrapped), ms) });
+	}
+
+	private clearCheckIn(id: string): void {
+		const armed = this.checkIns.get(id);
+		if (!armed) return;
+		this.checkIns.delete(id);
+		this.timersApi.clearTimeout(armed.timer);
 	}
 
 	private arm(snap: JobSnapshot): void {

@@ -47,7 +47,6 @@ export interface AgentConfig {
 	/** Undefined means enabled; false keeps the schema in config but runs the role as schema-less. */
 	responseSchemaEnabled?: boolean;
 	responseRepairAttempts?: number;
-	saveToFile?: boolean;
 	extensions: boolean;
 	tools: string[];
 	thinking: ThinkingLevel;
@@ -73,7 +72,6 @@ export interface DelegateConfig {
 	maxQueued: number;
 	defaultTimeoutMs: number;
 	maxTimeoutMs: number;
-	checkIntervalMs: number;
 	hardTimeoutMs: number;
 	maxOutputBytes: number;
 	agents: Record<Kind, AgentConfig>;
@@ -165,7 +163,6 @@ function parseAgent(value: unknown, label: string): AgentConfig {
 		if (parsed.responseRepairAttempts !== undefined) assertRepairAttempts(parsed.responseRepairAttempts);
 	} catch (error) { errors.push(`responseSchema/responseRepairAttempts: ${error instanceof Error ? error.message : String(error)}`); }
 	if (parsed.responseSchemaEnabled !== undefined && typeof parsed.responseSchemaEnabled !== "boolean") errors.push("responseSchemaEnabled (boolean)");
-	if (parsed.saveToFile !== undefined && typeof parsed.saveToFile !== "boolean") errors.push("saveToFile (boolean)");
 	if (parsed.enabled !== undefined && typeof parsed.enabled !== "boolean") errors.push("enabled (boolean)");
 	if (parsed.extensions !== undefined && typeof parsed.extensions !== "boolean") errors.push("extensions (boolean)");
 	if (parsed.thinking !== undefined && !isThinkingLevel(parsed.thinking)) errors.push(`thinking (one of ${THINKING_LEVELS.join("|")})`);
@@ -182,7 +179,6 @@ function parseAgent(value: unknown, label: string): AgentConfig {
 		...(parsed.responseSchema !== undefined ? { responseSchema: structuredClone(parsed.responseSchema) as ResponseSchema | null } : {}),
 		...(parsed.responseSchemaEnabled !== undefined ? { responseSchemaEnabled: parsed.responseSchemaEnabled as boolean } : {}),
 		...(parsed.responseRepairAttempts !== undefined ? { responseRepairAttempts: parsed.responseRepairAttempts as number } : {}),
-		...(parsed.saveToFile !== undefined ? { saveToFile: parsed.saveToFile as boolean } : {}),
 		extensions: parsed.extensions === true,
 		tools: tools as string[],
 		thinking: (parsed.thinking ?? "off") as ThinkingLevel,
@@ -204,7 +200,7 @@ function collectConfigErrors(parsed: Record<string, unknown>): string[] {
 	if (!Number.isInteger(parsed.maxQueued) || (parsed.maxQueued as number) < 1) {
 		errors.push("maxQueued (integer >= 1)");
 	}
-	for (const key of ["defaultTimeoutMs", "maxTimeoutMs", "checkIntervalMs", "hardTimeoutMs"] as const) {
+	for (const key of ["defaultTimeoutMs", "maxTimeoutMs", "hardTimeoutMs"] as const) {
 		if (!Number.isSafeInteger(parsed[key]) || (parsed[key] as number) > MAX_TIMER_MS) {
 			errors.push(`${key} (integer <= ${MAX_TIMER_MS})`);
 		}
@@ -215,14 +211,10 @@ function collectConfigErrors(parsed: Record<string, unknown>): string[] {
 	if (errors.length === 0) {
 		const defaultTimeoutMs = parsed.defaultTimeoutMs as number;
 		const maxTimeoutMs = parsed.maxTimeoutMs as number;
-		const checkIntervalMs = parsed.checkIntervalMs as number;
 		const hardTimeoutMs = parsed.hardTimeoutMs as number;
 		if (maxTimeoutMs < 1000) errors.push("maxTimeoutMs (>= 1000)");
 		if (defaultTimeoutMs < 1000 || defaultTimeoutMs > maxTimeoutMs) {
 			errors.push("defaultTimeoutMs (in [1000, maxTimeoutMs])");
-		}
-		if (checkIntervalMs < 1000 || checkIntervalMs > maxTimeoutMs) {
-			errors.push("checkIntervalMs (in [1000, maxTimeoutMs])");
 		}
 		if (hardTimeoutMs !== 0 && hardTimeoutMs < 1000) {
 			errors.push("hardTimeoutMs (0 or >= 1000)");
@@ -283,7 +275,6 @@ export function parseDelegateConfig(value: unknown, path: string): DelegateConfi
 		maxQueued: parsed.maxQueued as number,
 		defaultTimeoutMs: parsed.defaultTimeoutMs as number,
 		maxTimeoutMs: parsed.maxTimeoutMs as number,
-		checkIntervalMs: parsed.checkIntervalMs as number,
 		hardTimeoutMs: parsed.hardTimeoutMs as number,
 		maxOutputBytes: parsed.maxOutputBytes as number,
 		agents,
@@ -308,7 +299,6 @@ function mergeAgent(base: AgentConfig | undefined, extra: unknown, label: string
 		responseSchema: base.responseSchema,
 		responseSchemaEnabled: base.responseSchemaEnabled,
 		responseRepairAttempts: base.responseRepairAttempts,
-		saveToFile: base.saveToFile,
 		extensions: base.extensions,
 		tools: base.tools,
 		thinking: base.thinking,
@@ -324,7 +314,6 @@ function mergeAgent(base: AgentConfig | undefined, extra: unknown, label: string
 	if (parsed.responseSchema !== undefined && parsed.responseSchemaEnabled === undefined) next.responseSchemaEnabled = undefined;
 	if (parsed.responseSchemaEnabled !== undefined) next.responseSchemaEnabled = parsed.responseSchemaEnabled;
 	if (parsed.responseRepairAttempts !== undefined) next.responseRepairAttempts = parsed.responseRepairAttempts;
-	if (parsed.saveToFile !== undefined) next.saveToFile = parsed.saveToFile;
 	if (parsed.extensions !== undefined) next.extensions = parsed.extensions;
 	if (parsed.tools !== undefined) next.tools = parsed.tools;
 	if (parsed.thinking !== undefined) next.thinking = parsed.thinking;
@@ -345,7 +334,6 @@ export function mergeDelegateConfig(base: DelegateConfig, overlay: unknown, path
 		maxQueued: extra.maxQueued ?? base.maxQueued,
 		defaultTimeoutMs: extra.defaultTimeoutMs ?? base.defaultTimeoutMs,
 		maxTimeoutMs: extra.maxTimeoutMs ?? base.maxTimeoutMs,
-		checkIntervalMs: extra.checkIntervalMs ?? base.checkIntervalMs,
 		hardTimeoutMs: extra.hardTimeoutMs ?? base.hardTimeoutMs,
 		maxOutputBytes: extra.maxOutputBytes ?? base.maxOutputBytes,
 		agents: { ...base.agents },

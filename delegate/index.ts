@@ -1,22 +1,20 @@
 import { homedir } from "node:os";
-import { readFileSync } from "node:fs";
 import { fingerprint, loadSavingsSnapshot } from "./calibration.ts";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, keyHint, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
 import { Container } from "@earendil-works/pi-tui";
-import { assertNotNested, resolveChildCwd, truncateOutput } from "../child-runtime/policy.ts";
+import { assertNotNested, resolveChildCwd } from "../child-runtime/policy.ts";
 import { copyFinalizationProgress } from "../child-runtime/guard-protocol.ts";
 import { loadDelegateConfig, resolveAgent, resolveCheckpointAgent, type AgentConfig, type Kind } from "./config.ts";
 import { createCheckpointHooks, type CheckpointResult } from "./checkpoints.ts";
 import {
 	delegateTargetLine,
-	durationContent,
 	knownKind,
 } from "./display.ts";
-import { JobScheduler, parseDelegateCall, type JobSnapshot } from "./jobs.ts";
-import { NOTIFY_CUSTOM_TYPE, NotifyGate, shouldConsume, type NotifyDetails } from "./notify.ts";
+import { JobScheduler, parseDelegateCall, parseStopCall, type JobSnapshot } from "./jobs.ts";
+import { NOTIFY_CUSTOM_TYPE, NotifyGate, buildNotifyPayload, shouldConsume, statusText, type NotifyDetails, type NotifyPayload } from "./notify.ts";
 import { runChild } from "./spawn.ts";
 import { agentPrompt, enqueueDelegate, signedInSpeed } from "./service.ts";
 import { Accounting } from "./accounting.ts";
@@ -31,11 +29,9 @@ import { CARD_STATE_TYPE, JobCards, isTerminal, type CardDetails } from "./cards
 import { JobBoard, plainBoardTheme, type BoardUi } from "./board.ts";
 import { projectJobBoard } from "./panel.ts";
 import { ModelCommand, ROLE_CHECK_TASK, ROLE_CHECK_TIMEOUT_MS, roleCheckAgent } from "./model-command.ts";
-import { REUSE_HINT, STALL_HINT } from "./display.ts";
 import { capabilityContent, copyCapabilities, describeCapabilities, type CapabilityManifest } from "./capabilities.ts";
-import { copyOutcome, outcomeContent } from "./outcomes.ts";
+import { copyOutcome } from "./outcomes.ts";
 import { respondToBusyQuery } from "./busy-guard.ts";
-import { completionHookContent } from "./completion-hook.ts";
 import { FileCapacityBroker } from "./capacity.ts";
 import { activeSpeed, type Speed } from "../child-runtime/speed.ts";
 
@@ -71,74 +67,17 @@ type ViewContext = {
 
 /** Role-specific parent guidance, injected only while the role is enabled. */
 const roleGuidelines: Array<[string, string]> = [
-	["recon", "Use delegate kind recon for read-only repo mapping, file lookup, failure reproduction notes and narrow review evidence; never edits or broad judgment. Prefer recon over reading many files or long logs in the parent. Do not send recon images or long inherited context."],
+	["recon", "Use delegate kind recon for read-only repo mapping, file lookup, failure reproduction and narrow review evidence, not broad judgment. Prefer it over reading many files or long logs in the parent."],
 	["implement", "Use delegate kind implement for implementation and tests once scope and acceptance criteria are defined. Implement children may commit locally unless the task forbids it; forbid it when children share a worktree."],
-	["review", "Use delegate kind review, which is read-only, only if implementation failed or independent judgment is required. Supply requirements, acceptance criteria, exact diff/artifact paths and scope, relevant repository constraints, and permitted validation commands. Keep independent first-pass handoffs neutral: omit requests for approval, implementer self-assessments, and other reviewers' verdicts. For fix verification, supply the prior finding and reproduction, and require independent reassessment rather than agreement. In review loops, address findings and review again until none important remain."],
+	["review", "Use delegate kind review, which is read-only, only if implementation failed or independent judgment is required. Keep first-pass handoffs neutral: omit requests for approval, implementer self-assessments and other reviewers' verdicts. For fix verification, supply the prior finding and reproduction, and require independent reassessment."],
 	["oracle", "Use delegate kind oracle, which is read-only, only as a last resort, without parallel delegates."],
 ];
 
-
-function receiptText(snap: JobSnapshot): string {
-	if (snap.status === "queued") {
-		const why = snap.reason ? ` ${snap.reason}` : "";
-		const wait = snap.reason === "resource" ? `Waiting for shared resource${snap.resource ? ` ${snap.resource.key}` : ""}.`
-			: snap.reason === "gpu" ? "Waiting for gpu." : snap.reason === "slot" ? "Waiting for slot." : "Waiting.";
-		return `bg ${snap.id} queued${why}\nquietForMs: ${snap.quietForMs ?? 0}\n${wait} jobId waits, wrap:true wraps, cancel:true kills. timeoutMs 0 peeks.`;
-	}
-	if (snap.status === "running") {
-		const lines = [`${snap.cancellationRequested ? "job" : "bg"} ${snap.id} running`, `quietForMs: ${snap.quietForMs ?? 0}`];
-		if (snap.cancellationRequested) lines.push("Cancellation requested; waiting for child cleanup. Slot still held.");
-		if (snap.resource) lines.push(`resource: ${snap.resource.key} · shared capacity ${snap.resource.capacity} · ${snap.resource.state}`);
-		if (snap.resourceError) lines.push(snap.resourceError);
-		if (snap.finalization?.phase === "requested") lines.push("finalization requested; enforcement not yet acknowledged");
-		else if (snap.finalization?.phase === "draining") lines.push(`finalization enforced; ${snap.finalization.activeTools ?? "unknown"} current tools draining`);
-		else if (snap.finalization?.phase === "answering") lines.push("finalization enforced; waiting for the final answer");
-		else if (snap.wrapped) lines.push("wrap queued (current tool may finish first)");
-		const headroom = snap.finalization?.headroom;
-		if (headroom) {
-			lines.push(`context policy: ${headroom.phase}${headroom.inputBytes === undefined ? "" : `; ${headroom.inputBytes}/${headroom.inputLimitBytes} payload bytes`}`);
-			if (headroom.clippedToolResults) lines.push(`tool results shortened in request: ${headroom.clippedToolResults}; native evidence retained`);
-		}
-		for (const item of snap.activity.slice(-3)) {
-			lines.push(`${item.mark} ${item.name}${item.args ? ` ${item.args}` : ""}`);
-		}
-		if (snap.current) {
-			lines.push(`current: ${snap.current.name}${snap.current.args ? ` ${snap.current.args}` : ""}`);
-		}
-		lines.push("Slot still held. jobId waits, wrap:true wraps, cancel:true kills. timeoutMs 0 peeks.");
-		return lines.join("\n");
-	}
-	const answer = snap.answer || snap.stderrTail || snap.stopReason || "(no output)";
-	return snap.resourceError ? `${snap.resourceError}\n\n${answer}` : answer;
-}
-
-function formatOutput(input: {
-	text: string;
-	failed: boolean;
-	stopReason?: string;
-	exitCode: number;
-	maxBytes: number;
-	kind: Kind;
-	model?: string;
-	details: Record<string, unknown>;
-	/** Situational guidance for this result, kept outside the capped answer text. */
-	hint?: string;
-}) {
-	const body = [
-		delegateTargetLine(input.kind, input.model),
-		input.details.responseFile ? input.text : truncateOutput(input.text || "(no output)", input.maxBytes),
-	].join("\n\n");
+function formatOutput(input: { text: string; failed: boolean; kind: Kind; model?: string; details: Record<string, unknown> }) {
 	return {
 		content: [
-			{
-				type: "text" as const,
-				text: input.failed ? `delegate failed (${input.stopReason || input.exitCode}): ${body}` : body,
-			},
-			...durationContent(input.details.durationMs),
-			...(input.hint ? [{ type: "text" as const, text: input.hint }] : []),
+			{ type: "text" as const, text: `${delegateTargetLine(input.kind, input.model)}\n\n${input.text}` },
 			...capabilityContent(input.details.capabilities),
-			...outcomeContent(input.details.outcome),
-			...completionHookContent(input.details.completionHook),
 		],
 		details: { ok: !input.failed, ...input.details },
 		isError: input.failed,
@@ -166,7 +105,6 @@ function detailsFromSnap(snap: JobSnapshot, extra: Record<string, unknown> = {})
 	if (snap.capabilities) details.capabilities = copyCapabilities(snap.capabilities);
 	if (snap.outcome) details.outcome = copyOutcome(snap.outcome);
 	if (snap.recordingError) details.recordingError = snap.recordingError;
-	if (snap.responseFile) details.responseFile = snap.responseFile;
 	if (snap.completionHook) details.completionHook = { ...snap.completionHook };
 	if (snap.current) details.current = snap.current;
 	if (snap.thinking) details.phase = "thinking";
@@ -203,7 +141,6 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	const accounting = new Accounting(archiveRoot(agentDir()));
 	const cards = new JobCards();
 	const origins = new Map<string, string>();
-	const lastChecks = new Map<string, number>();
 	const uiDetails = (snap: JobSnapshot, extra: CardDetails = {}): CardDetails => detailsFromSnap(snap, {
 		originToolCallId: snap.archive ? origins.get(snap.archive.runId) : undefined,
 		background: snap.background, callType: "spawn", ...extra,
@@ -217,7 +154,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		const previousHook = (previous?.completionHook as { status?: string } | undefined)?.status;
 		const terminal = snap.status === "done" || snap.status === "failed";
 		const details = uiDetails(snap, { ok: !snap.failed, displayWarning: cards.get(origin)?.displayWarning,
-			answer: terminal ? receiptText(snap) : undefined });
+			answer: terminal ? statusText(snap) : undefined });
 		cards.update(origin, details);
 		if (isTerminal(details) && (!wasTerminal || previousHook !== snap.completionHook?.status)) {
 			try { pi.appendEntry(CARD_STATE_TYPE, details); }
@@ -244,17 +181,26 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		}
 	};
 
+	// Without a UI nothing wakes an idle parent, so its run is held open and continued with each message instead.
+	const outbox: NotifyPayload[] = [];
+	let holding = false;
+	let releaseHold: (() => void) | undefined;
+	const wakeHold = (): void => { releaseHold?.(); releaseHold = undefined; };
 	const gate = new NotifyGate({
-		isLive: () => !shuttingDown && hasUI && typeof pi.sendMessage === "function",
+		isLive: () => !shuttingDown && (!hasUI || typeof pi.sendMessage === "function"),
 		isBusy: () => {
+			if (!hasUI) return !holding;
 			try {
 				return sessionCtx?.isIdle?.() === false;
 			} catch {
 				return false;
 			}
 		},
-		send: (payload) => {
-			pi.sendMessage(payload, { deliverAs: "followUp", triggerTurn: true });
+		current: (id) => scheduler.list().find(snap => snap.id === id),
+		maxOutputBytes: config.maxOutputBytes,
+		send: (payload, silent) => {
+			if (hasUI) pi.sendMessage(payload, silent ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
+			else if (!silent) { outbox.push(payload); wakeHold(); }
 		},
 	});
 
@@ -265,8 +211,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		maxConcurrent: config.maxConcurrent,
 		maxLocalConcurrent: config.maxLocalConcurrent,
 		maxQueued: config.maxQueued,
-		onChange: (snap) => { if (snap) updateCard(snap); paintBoard(); },
-		onTerminal: (snap) => gate.schedule(snap),
+		onChange: (snap) => { if (snap) { updateCard(snap); gate.observe(snap); } paintBoard(); wakeHold(); },
 		onSettled: (snap) => accounting.terminal(snap.archive?.runId, snap.id, {
 			status: snap.failed ? "failed" : "done", stopReason: snap.stopReason, exitCode: snap.exitCode,
 			finalization: snap.finalization, evidence: snap.outcome?.evidence,
@@ -277,8 +222,9 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	// of tying background cancellation to the spawn/collect call that happened to be active.
 	let parentSignal: AbortSignal | undefined;
 	const onParentAbort = (): void => {
-		// Include completed jobs whose notices are still waiting for the parent to go idle.
-		for (const snap of scheduler.list()) gate.consume(snap.id);
+		// An interrupted parent must not be restarted: undelivered results, including those of the
+		// jobs cancelled here, join the context at the user's next prompt.
+		for (const snap of scheduler.list()) gate.silence(snap.id);
 		scheduler.cancelAll();
 	};
 	const detachParentAbort = (): void => {
@@ -292,6 +238,20 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		else parentSignal?.addEventListener("abort", onParentAbort, { once: true });
 	});
 	pi.on("agent_settled", () => { detachParentAbort(); checkpoints.settled(); });
+	pi.on("agent_before_settle", async (event, ctx) => {
+		bindUi(ctx);
+		// With a UI, follow-up messages wake the idle parent and the user keeps the prompt.
+		if (hasUI) return;
+		const waiting = (): boolean => !shuttingDown && (gate.hasPending() || scheduler.hasPendingHooks() || scheduler.active().some(snap => snap.background));
+		holding = true;
+		try {
+			while (outbox.length === 0 && waiting()) await new Promise<void>(resolve => { releaseHold = resolve; });
+		} finally {
+			holding = false;
+		}
+		if (outbox.length === 0) return;
+		return { entries: [...event.entries, ...outbox.splice(0).map(payload => ({ type: "custom_message" as const, ...payload }))], continue: true };
+	});
 
 	const bindUi = (ctx: { ui?: BoardUi; mode?: string; hasUI?: boolean; isIdle?: () => boolean }): void => {
 		if (ctx.ui && typeof ctx.ui.setWidget === "function") ui = ctx.ui;
@@ -315,7 +275,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		});
 	}
 
-	const readRow = (context: ViewContext): RowState => {
+	const readRow = (context: ViewContext, stop = false): RowState => {
 		const args = context.args ?? (context.state.delegateArgs as Record<string, unknown> | undefined) ?? {};
 		const saved = context.state.delegateResult as { details?: CardDetails; content?: RowState["content"] } | undefined;
 		const jobId = typeof args.jobId === "string" ? args.jobId.trim() || undefined : undefined;
@@ -333,7 +293,8 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		details.model ??= args.model ?? (kind && Object.hasOwn(config.agents, kind) ? config.agents[kind].model : undefined);
 		details.task ??= args.task;
 		details.jobId ??= jobId;
-		details.operation ??= args.cancel === true ? "cancel" : args.wrap === true ? "wrap" : args.timeoutMs === 0 ? "peek" : "wait";
+		// Rows from sessions recorded before delegate_stop used jobId, wrap, cancel and timeoutMs on delegate itself.
+		details.operation ??= args.cancel === true || args.kill === true ? "cancel" : args.wrap === true || stop ? "wrap" : args.timeoutMs === 0 ? "peek" : "wait";
 		if (!snapshot && !collect && !context.isPartial && (details.status === "queued" || details.status === "running")) details.historical = true;
 		return { details, content: snapshot ? undefined : saved?.content, collect, expanded: context.expanded,
 			live: Boolean(snapshot && cards.isLive(context.toolCallId)),
@@ -378,7 +339,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 			scheduler.cancel(snap.id);
 			return { failed: true, text: "Advisor wait ended before completion; cancellation requested.", jobId: snap.id, model };
 		}
-		const text = snap.responseFile ? readFileSync(snap.responseFile, "utf8") : receiptText(snap);
+		const text = statusText(snap);
 		return { failed: snap.failed || !text.trim(), text, jobId: snap.id, model, durationMs: accounting.durationMs(snap.archive?.runId) };
 	}
 	const checkpoints = createCheckpointHooks(pi, config, (task, origin, ctx) => {
@@ -441,7 +402,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	// Pi ignores isError on execute() return values. Keep our structured details
 	// and mark failed results through the supported result-event hook instead.
 	pi.on("tool_result", (event) => {
-		if (event.toolName === "delegate" && (event.details as { ok?: boolean } | undefined)?.ok === false) {
+		if ((event.toolName === "delegate" || event.toolName === "delegate_stop") && (event.details as { ok?: boolean } | undefined)?.ok === false) {
 			return { isError: true };
 		}
 	});
@@ -450,6 +411,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		checkpoints.stop();
 		clearInterval(boardTimer); boardTimer = undefined;
 		dialogs.abort();
+		wakeHold();
 		busyUnsubscribe?.();
 		busyUnsubscribe = undefined;
 		detachParentAbort();
@@ -464,7 +426,6 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		sessionCtx = undefined;
 		cards.clear();
 		origins.clear();
-		lastChecks.clear();
 	});
 
 	const enabledRoles = () => Object.keys(config.agents).filter(kind => config.agents[kind].enabled !== false).join(", ");
@@ -473,163 +434,78 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		label: "Delegate",
 		renderShell: "self",
 		description:
-			`Child agent. Roles: ${enabledRoles()}. Background by default; returns jobId. background:false waits. jobId waits/peeks/wraps/cancels. timeoutMs is wait budget, never kills. Interactive mode may inject a completion notice. Local models share maxLocalConcurrent. No nesting.`,
-		promptSnippet: "Route isolated work to a named delegate agent.",
+			`Start a background child agent. Roles: ${enabledRoles()}. Returns a jobId at once; the result arrives later as a message that resumes you. Do not poll or sleep: do independent work or end your turn. Long-running children send status check-ins. No nesting.`,
+		promptSnippet: "Start a background child agent.",
 		promptGuidelines: [
-			"Before each substantial task, assess delegate; delegate isolated child work when it saves parent context or time, unless coordination and validation would cost more than doing it directly.",
-			"Use delegate as the only parent-child tool, one child per call. The parent owns decomposition, architecture and security judgment, ambiguity resolution, destructive or external actions, integration, final validation and the final answer. Small or tightly coupled edits stay with the parent.",
+			"Before each substantial task, assess delegate: hand isolated work to a child when it saves parent context or time. Small or tightly coupled edits stay with the parent.",
+			"The parent keeps architecture and security decisions, ambiguity resolution, destructive or external actions, integration, final validation and the final answer.",
 			...roleGuidelines.flatMap(([kind, rule]) => config.agents[kind] && config.agents[kind].enabled !== false ? [rule] : []),
-			"Delegate models come only from role configuration; per-call model overrides are not supported. To use another model, ask the user to configure the role with /pi-delegate roles. Never silently substitute a model, work around a disabled role, or claim a clean review from a model other than the requested one: report the blocker.",
-			"Give every delegate a self-contained task with the goal, exact cwd/targets, relevant context, evidence or checks required, acceptance criteria and stop rules; no diff or other context is added automatically, so supply readable artifacts or file paths. Distinguish allowed edits from validation commands, including permission for new directories, reversible setup and isolated Pi integration tests without delegated work or model requests. Give parallel children disjoint files and scopes; avoid parent/child write races. Children must not push, merge, publish, release or expand scope.",
-			"Inspect every delegate result and diff and validate the integrated result. Rerun fast checks. Child reports and completion receipts are evidence, not proof of correctness.",
+			"Roles fix the model. Never work around a disabled role or present one model's result as another's; if a different model is needed, tell the user to configure it with /pi-delegate roles.",
+			"Give every child a self-contained task: goal, exact cwd/targets, relevant context, required evidence or checks, acceptance criteria and stop rules. Nothing is added automatically, so supply diffs and artifacts as file paths. State which edits and which validation commands are allowed. Give parallel children disjoint files and scopes.",
+			"Child results are evidence, not proof: inspect each result and diff, rerun fast checks and validate the integrated result.",
 		],
 		parameters: Type.Object({
-			task: optionalArgument(Type.String({ description: "Task for the child. Required to spawn. Max 20000 chars." })),
-			kind: optionalArgument(Type.String({ description: `Configured role: ${enabledRoles()}. Required to spawn.` })),
+			kind: Type.String({ description: `Role: ${enabledRoles()}.` }),
+			task: Type.String({ description: "Self-contained task for the child. Max 20000 chars." }),
 			cwd: optionalArgument(
 				Type.String({ description: "Child working directory. Relative paths resolve against parent cwd." }),
 			),
-			timeoutMs: optionalArgument(
-				Type.Integer({
-					description:
-						"Wait budget, never a kill. Spawn/fg: first wait. jobId: max wait (omit = until done or quiet). 0 with jobId = peek.",
-				}),
-			),
-			background: optionalArgument(
-				Type.Boolean({ description: "Spawn default: true, return jobId now. Set false to wait. Omit with jobId." }),
-			),
-			jobId: optionalArgument(Type.String({ description: "Wait, peek, wrap, or cancel an existing job." })),
-			wrap: optionalArgument(
-				Type.Boolean({ description: "With jobId: steer child to wrap up. Does not interrupt the current tool." }),
-			),
-			cancel: optionalArgument(Type.Boolean({ description: "With jobId: abort and kill the child." })),
 		}),
-		async execute(toolCallId, params, signal, onUpdate, ctx) {
+		async execute(toolCallId, params, _signal, onUpdate, ctx) {
 			let capabilities: CapabilityManifest | undefined;
-			const update = (result: Parameters<NonNullable<typeof onUpdate>>[0]): void => {
-				try { onUpdate?.(result); }
-				catch { /* Progress observers must never change job acceptance or outcomes. */ }
-			};
 			try {
 				assertNotNested(process.env, "delegate");
 				bindUi(ctx);
 				const parsed = parseDelegateCall(params, config);
-				const operation = parsed.mode === "collect"
-					? parsed.cancel ? "cancel" : parsed.wrap ? "wrap" : parsed.peek ? "peek" : "wait"
-					: "wait";
-
-				const publish = (snap: JobSnapshot, background: boolean, pending: boolean): void => {
-					updateCard(snap);
-					update({
-						content: [{ type: "text" as const, text: delegateTargetLine(snap.kind, snap.model) }, ...capabilityContent(snap.capabilities)],
-						details: {
-							...uiDetails(snap, { pending, background, callType: parsed.mode, operation }),
-						},
-					});
-				};
-
-				let snap: JobSnapshot;
-				if (parsed.mode === "collect") {
-					const current = scheduler.get(parsed.jobId);
-					capabilities = copyCapabilities(current.capabilities);
-					publish(current, true, current.status === "queued" || current.status === "running");
-					if (parsed.cancel) scheduler.cancel(parsed.jobId);
-					else if (parsed.wrap) scheduler.wrap(parsed.jobId);
-					const peek = parsed.peek === true;
-					snap = await scheduler.wait(parsed.jobId, {
-						timeoutMs: peek ? 0 : parsed.waitMs,
-						quietMs: peek || parsed.cancel ? undefined : config.checkIntervalMs,
-						signal: peek ? undefined : signal,
-						onSnapshot: (next) => publish(next, true, next.status === "queued" || next.status === "running"),
-					});
-				} else {
-					const kind = parsed.kind;
-					const cwd = resolveChildCwd(parsed.cwd, ctx.cwd, "delegate");
-					const resolved = resolveAgent(kind, config);
-					const agent = signedInSpeed(ctx.modelRegistry, resolved.model, resolved.agent);
-					const tools = [...resolved.agent.tools];
-					capabilities = describeCapabilities(tools);
-					const local = isLocalModel(resolved.model);
-					update({
+				const kind = parsed.kind;
+				const cwd = resolveChildCwd(parsed.cwd, ctx.cwd, "delegate");
+				const resolved = resolveAgent(kind, config);
+				const agent = signedInSpeed(ctx.modelRegistry, resolved.model, resolved.agent);
+				const tools = [...resolved.agent.tools];
+				capabilities = describeCapabilities(tools);
+				const local = isLocalModel(resolved.model);
+				try {
+					onUpdate?.({
 						content: [{ type: "text" as const, text: delegateTargetLine(kind, resolved.model) }, ...capabilityContent(capabilities)],
-						details: { kind, model: resolved.model, reasoning: resolved.agent.thinking, ...speedDetail(resolved.model, agent.speed), task: parsed.task, pending: true, background: parsed.background, capabilities: copyCapabilities(capabilities) },
+						details: { kind, model: resolved.model, reasoning: resolved.agent.thinking, ...speedDetail(resolved.model, agent.speed), task: parsed.task, pending: true, background: true, capabilities: copyCapabilities(capabilities) },
 					});
+				} catch { /* Progress observers must never change job acceptance or outcomes. */ }
 
-					let savingsInfo: ReturnType<typeof loadSavingsSnapshot> = {};
-					if (local) {
-						const alternative = config.localAlternatives[resolved.model];
-						try {
-							const slash = alternative?.model.indexOf("/") ?? -1;
-							const pricedModel = alternative && ctx.modelRegistry.find(alternative.model.slice(0, slash), alternative.model.slice(slash + 1));
-							savingsInfo = alternative && !isLocalModel(alternative.model) ? loadSavingsSnapshot({
-								key: { localModel: resolved.model, alternativeModel: alternative.model, kind, localThinking: resolved.agent.thinking,
-									alternativeThinking: alternative.thinking, tools, promptHash: fingerprint(agentPrompt(resolved.agent)) },
-								files: config.calibrationProfiles, pricing: pricedModel?.cost,
-							}) : { reason: "No hosted alternative configured for this local model" };
-						} catch { savingsInfo = { reason: "Alternative pricing/calibration unavailable" }; }
-					}
-					snap = enqueueDelegate({
-						scheduler, accounting, agent, task: parsed.task,
-						identity: {
-							parentSessionId: ctx.sessionManager.getSessionId(), parentSessionFile: ctx.sessionManager.getSessionFile(),
-							toolCallId, kind, cwd, requestedModel: resolved.model, thinking: resolved.agent.thinking,
-							savings: savingsInfo.snapshot, savingsUnavailable: savingsInfo.reason,
-						},
-						timeoutMs: parsed.timeoutMs, background: parsed.background, signal, config, childRunner,
-						onAccepted: archive => {
-							origins.set(archive.data.runId, toolCallId);
-							cards.begin(toolCallId, { kind, model: resolved.model, reasoning: resolved.agent.thinking, ...speedDetail(resolved.model, agent.speed), task: parsed.task, status: "queued", capabilities: copyCapabilities(capabilities) });
-						},
-					});
-					publish(snap, parsed.background, snap.status === "queued" || snap.status === "running");
-					if (!parsed.background) {
-						snap = await scheduler.wait(snap.id, {
-							timeoutMs: parsed.timeoutMs,
-							signal,
-							onSnapshot: (next) => publish(next, false, next.status === "queued" || next.status === "running"),
-						});
-						if (!signal?.aborted && (snap.status === "queued" || snap.status === "running")) {
-							snap = scheduler.promoteBackground(snap.id);
-						}
-					}
+				let savingsInfo: ReturnType<typeof loadSavingsSnapshot> = {};
+				if (local) {
+					const alternative = config.localAlternatives[resolved.model];
+					try {
+						const slash = alternative?.model.indexOf("/") ?? -1;
+						const pricedModel = alternative && ctx.modelRegistry.find(alternative.model.slice(0, slash), alternative.model.slice(slash + 1));
+						savingsInfo = alternative && !isLocalModel(alternative.model) ? loadSavingsSnapshot({
+							key: { localModel: resolved.model, alternativeModel: alternative.model, kind, localThinking: resolved.agent.thinking,
+								alternativeThinking: alternative.thinking, tools, promptHash: fingerprint(agentPrompt(resolved.agent)) },
+							files: config.calibrationProfiles, pricing: pricedModel?.cost,
+						}) : { reason: "No hosted alternative configured for this local model" };
+					} catch { savingsInfo = { reason: "Alternative pricing/calibration unavailable" }; }
 				}
-
-				const collect = parsed.mode === "collect";
-				const pending = snap.status === "queued" || snap.status === "running";
-				// Freeze timing when a check returns, never when its history row repaints.
-				const checkTiming: CardDetails = {};
-				if (collect && pending && !parsed.wrap && !parsed.cancel) {
-					const checkedAt = Date.now();
-					const previous = lastChecks.get(snap.id);
-					checkTiming.checkedAt = checkedAt;
-					checkTiming.elapsedMs = Math.max(0, checkedAt - (snap.startedAt ?? snap.queuedAt ?? checkedAt));
-					if (previous !== undefined) checkTiming.sincePreviousCheckMs = Math.max(0, checkedAt - previous);
-					lastChecks.set(snap.id, checkedAt);
-				}
-				const failed = !pending && snap.failed;
-				const exitCode = snap.exitCode ?? (failed ? 1 : 0);
-				// Preserve foreground answer capping and the richer empty-answer fallback on collection.
-				const text = collect || pending || snap.responseFile ? receiptText(snap)
-					: truncateOutput(snap.answer || snap.stderrTail || "(no output)", config.maxOutputBytes);
-				updateCard(snap);
-				if (collect && shouldConsume(snap)) gate.consume(snap.id);
-				return formatOutput({
-					text,
-					failed,
-					stopReason: snap.stopReason,
-					exitCode,
-					maxBytes: config.maxOutputBytes,
-					kind: snap.kind,
-					model: snap.model,
-					// Eligibility comes from the tools accepted with the job, not the current role; unlisted or wildcard names may edit.
-					hint: snap.status === "running" && !snap.cancellationRequested && (snap.quietForMs ?? 0) >= config.checkIntervalMs ? STALL_HINT
-						: snap.status === "done" && !failed && (snap.capabilities?.writeTools.length || snap.capabilities?.omittedTools || snap.capabilities?.tools.some(name => name.includes("*"))) ? REUSE_HINT
-						: undefined,
-					details: uiDetails(snap, collect ? {
-						callType: "collect", operation, background: true, pending, ...checkTiming,
-						answer: pending ? snap.answer : text,
-					} : pending ? { background: snap.background, pending: true } : { exitCode, answer: text }),
+				const snap = enqueueDelegate({
+					scheduler, accounting, agent, task: parsed.task,
+					identity: {
+						parentSessionId: ctx.sessionManager.getSessionId(), parentSessionFile: ctx.sessionManager.getSessionFile(),
+						toolCallId, kind, cwd, requestedModel: resolved.model, thinking: resolved.agent.thinking,
+						savings: savingsInfo.snapshot, savingsUnavailable: savingsInfo.reason,
+					},
+					timeoutMs: config.defaultTimeoutMs, background: true, config, childRunner,
+					onAccepted: archive => {
+						origins.set(archive.data.runId, toolCallId);
+						cards.begin(toolCallId, { kind, model: resolved.model, reasoning: resolved.agent.thinking, ...speedDetail(resolved.model, agent.speed), task: parsed.task, status: "queued", capabilities: copyCapabilities(capabilities) });
+					},
 				});
+				updateCard(snap);
+				// A job refused or cancelled before it started reports here, never in a second message.
+				if (shouldConsume(snap)) {
+					gate.consume(snap.id);
+					return formatOutput({ text: buildNotifyPayload(snap, config.maxOutputBytes).content, failed: snap.failed, kind: snap.kind, model: snap.model,
+						details: uiDetails(snap, { exitCode: snap.exitCode ?? (snap.failed ? 1 : 0), answer: statusText(snap) }) });
+				}
+				return formatOutput({ text: statusText(snap), failed: false, kind: snap.kind, model: snap.model,
+					details: uiDetails(snap, { background: true, pending: true }) });
 			} catch (error) {
 				cards.forget(toolCallId);
 				const message = error instanceof Error ? error.message : String(error);
@@ -648,4 +524,44 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		},
 	});
 	registerDelegateTool();
+	pi.registerTool({
+		name: "delegate_stop",
+		label: "Delegate stop",
+		renderShell: "self",
+		description:
+			"Ask a child to wrap up and report, or kill it. A wrap-up does not interrupt the child's current tool; status check-ins follow every minute until it ends.",
+		promptSnippet: "Wrap up or kill a child agent.",
+		parameters: Type.Object({
+			jobId: Type.String({ description: "Job to stop." }),
+			kill: optionalArgument(Type.Boolean({ description: "true: kill now, no report. Default false: wrap up." })),
+		}),
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			try {
+				bindUi(ctx);
+				const { jobId, kill } = parseStopCall(params);
+				scheduler.get(jobId);
+				if (kill) scheduler.cancel(jobId);
+				else scheduler.wrap(jobId);
+				// A kill reports here once the child is gone; a wrap-up reports through the completion message unless the job already ended.
+				const snap = kill ? await scheduler.wait(jobId, { signal }) : scheduler.get(jobId);
+				const pending = !shouldConsume(snap);
+				if (!pending) gate.consume(snap.id);
+				updateCard(snap);
+				const text = pending ? statusText(snap) : buildNotifyPayload(snap, config.maxOutputBytes).content;
+				return formatOutput({ text, failed: !pending && snap.failed, kind: snap.kind, model: snap.model,
+					details: uiDetails(snap, { callType: "collect", operation: kill ? "cancel" : "wrap", background: true, pending, answer: pending ? snap.answer : statusText(snap) }) });
+			} catch (error) {
+				return errorResult(error instanceof Error ? error.message : String(error));
+			}
+		},
+		renderCall(args, theme, context) {
+			context.state.delegateArgs = args;
+			return renderChildCall({ theme, read: () => readRow(context, true) });
+		},
+		renderResult(result, { expanded, isPartial }, theme, context) {
+			context.state.delegateResult = result;
+			return renderChildResult({ theme, read: () => readRow({ ...context, expanded, isPartial }, true),
+				expandHint: keyHint("app.tools.expand", "full result and tool details") });
+		},
+	});
 }

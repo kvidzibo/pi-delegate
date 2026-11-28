@@ -3,25 +3,10 @@ import { isAbsolute, resolve } from "node:path";
 
 export const MAX_TIMER_MS = 2_147_483_647;
 
-export interface TimeoutDefaults {
-	defaultTimeoutMs: number;
-	maxTimeoutMs: number;
-}
-
 export function assertNotNested(env: NodeJS.Dict<string> = process.env, label = "delegate"): void {
 	if (env.PI_DELEGATE_CHILD === "1") {
 		throw new Error(`${label} refused: already inside a delegate child (PI_DELEGATE_CHILD=1). Nesting is forbidden.`);
 	}
-}
-
-export function normalizeTimeoutMs(value: unknown, defaults: TimeoutDefaults, label = "child"): number {
-	const raw = value === undefined || value === null ? defaults.defaultTimeoutMs : value;
-	if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw > MAX_TIMER_MS) {
-		throw new Error(`${label} refused: timeoutMs must be an integer <= ${MAX_TIMER_MS}.`);
-	}
-	if (raw < 1000) return 1000;
-	if (raw > defaults.maxTimeoutMs) return defaults.maxTimeoutMs;
-	return raw;
 }
 
 export function resolveChildCwd(cwd: string | undefined, parentCwd: string, label = "child"): string {

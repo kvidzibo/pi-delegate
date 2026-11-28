@@ -34,10 +34,10 @@ Ask Pi:
 
 ```text
 Delegate a background recon to find this repo's test files and test commands.
-Do not edit files. Collect the result when it finishes.
+Do not edit files.
 ```
 
-By default, spawns return a job ID immediately; the parent can wait, peek, request wrap-up or cancel with it. `timeoutMs` limits waiting, not runtime. **Esc interrupting the parent also cancels its running and queued delegates, including background jobs.** Active jobs appear above the editor and finished results in the transcript, marked **needs validation**; **Ctrl+O** expands them.
+Every delegate runs in the background: the tool returns a job ID at once, and the result arrives later as a message that resumes the parent. The parent can ask a child to wrap up, or kill it, with `delegate_stop`. **Esc interrupting the parent also cancels its running and queued delegates.** Active jobs appear above the editor and finished results in the transcript, marked **needs validation**; **Ctrl+O** expands them.
 
 | Command | Purpose |
 |---|---|

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ChildResult } from "../../child-runtime/spawn.ts";
-import { parseDelegateCall, JobScheduler, type EnqueueInput, type JobRun } from "../jobs.ts";
+import { parseDelegateCall, parseStopCall, JobScheduler, type EnqueueInput, type JobRun } from "../jobs.ts";
 
 const limits = { maxConcurrent: 4, maxLocalConcurrent: 1, maxQueued: 16 };
 const ok: ChildResult = { text: "ok", exitCode: 0, stderrTail: "" };
@@ -66,72 +66,28 @@ function hosted(input: Pick<EnqueueInput, "task" | "run"> & Partial<Omit<Enqueue
 	});
 }
 
-test("parse spawn and collect modes", () => {
-	const fg = parseDelegateCall({ kind: "recon", task: "map files", background: false }, callConfig);
-	assert.equal(fg.mode, "spawn");
-	if (fg.mode !== "spawn") return;
-	assert.equal(fg.background, false);
-	assert.equal(fg.kind, "recon");
-	assert.equal(fg.timeoutMs, 300000);
-
-	const bg = parseDelegateCall({ kind: "implement", task: "edit", background: true, timeoutMs: 5000 }, callConfig);
-	assert.equal(bg.mode, "spawn");
-	if (bg.mode !== "spawn") return;
-	assert.equal(bg.background, true);
-	assert.equal(bg.timeoutMs, 5000);
-
-	const peek = parseDelegateCall({ jobId: "d0001", timeoutMs: 0 }, callConfig);
-	assert.deepEqual(peek, { mode: "collect", jobId: "d0001", peek: true, waitMs: 0 });
-
-	const wait = parseDelegateCall({ jobId: "d0002" }, callConfig);
-	assert.deepEqual(wait, { mode: "collect", jobId: "d0002", peek: false });
-
-	const wrap = parseDelegateCall({ jobId: "d0003", wrap: true }, callConfig);
-	assert.deepEqual(wrap, { mode: "collect", jobId: "d0003", peek: false, wrap: true });
-
-	const cancel = parseDelegateCall({ jobId: "d0004", cancel: true }, callConfig);
-	assert.deepEqual(cancel, { mode: "collect", jobId: "d0004", peek: false, cancel: true });
-
-	const cancelPeek = parseDelegateCall({ jobId: "d0005", cancel: true, timeoutMs: 0 }, callConfig);
-	assert.deepEqual(cancelPeek, { mode: "collect", jobId: "d0005", peek: true, waitMs: 0, cancel: true });
-
-	const cancelWait = parseDelegateCall({ jobId: "d0006", cancel: true, timeoutMs: 50 }, callConfig);
-	assert.deepEqual(cancelWait, { mode: "collect", jobId: "d0006", peek: false, waitMs: 50, cancel: true });
-
-	assert.throws(
-		() => parseDelegateCall({ jobId: "d0001", background: true }, callConfig),
-		/cannot combine/,
-	);
-	assert.throws(
-		() => parseDelegateCall({ jobId: "d0001", wrap: true, cancel: true }, callConfig),
-		/wrap cannot combine/,
-	);
-	assert.throws(() => parseDelegateCall({ wrap: true }, callConfig), /wrap\/cancel require jobId/);
-	assert.throws(
-		() => parseDelegateCall({ jobId: "d0001", cancel: true, timeoutMs: -1 }, callConfig),
-		/timeoutMs must be an integer/,
-	);
-	assert.throws(
-		() => parseDelegateCall({ jobId: "d0001", task: "nope" }, callConfig),
-		/spawn fields/,
-	);
-	assert.throws(() => parseDelegateCall({ kind: "recon" }, callConfig), /task is required/);
-});
-
-test("spawn defaults to background after optional placeholders are normalized", () => {
-	for (const options of [{}, ...[undefined, null, "", " \t\n"].map(background => ({ background }))]) {
-		const spawn = parseDelegateCall({ kind: "recon", task: "map files", ...options }, callConfig);
-		assert.equal(spawn.mode, "spawn");
-		if (spawn.mode !== "spawn") assert.fail("expected spawn");
-		assert.equal(spawn.background, true);
-		assert.deepEqual(parseDelegateCall({ jobId: "d0001", ...options }, callConfig),
-			{ mode: "collect", jobId: "d0001", peek: false });
+test("parse spawn and stop calls; retired job-control fields are refused", () => {
+	assert.deepEqual(parseDelegateCall({ kind: "recon", task: "map files" }, callConfig), { kind: "recon", task: "map files" });
+	// Some providers fill unused optional fields with null or blank strings.
+	for (const cwd of [undefined, null, "", " \t\n"]) {
+		assert.deepEqual(parseDelegateCall({ kind: "implement", task: "edit", cwd }, callConfig), { kind: "implement", task: "edit" });
 	}
+	assert.deepEqual(parseDelegateCall({ kind: "recon", task: "map", cwd: "sub" }, callConfig), { kind: "recon", task: "map", cwd: "sub" });
+	assert.throws(() => parseDelegateCall({ kind: "recon" }, callConfig), /task is required/);
+	for (const retired of [{ jobId: "d0001" }, { wrap: true }, { cancel: true }, { background: false }, { timeoutMs: 0 }]) {
+		assert.throws(() => parseDelegateCall({ kind: "recon", task: "map", ...retired }, callConfig), /no longer supported.*delegate_stop/);
+	}
+
+	assert.deepEqual(parseStopCall({ jobId: " d0001 " }), { jobId: "d0001", kill: false });
+	assert.deepEqual(parseStopCall({ jobId: "d0001", kill: null }), { jobId: "d0001", kill: false });
+	assert.deepEqual(parseStopCall({ jobId: "d0001", kill: true }), { jobId: "d0001", kill: true });
+	assert.throws(() => parseStopCall({ kill: true }), /jobId is required/);
+	assert.throws(() => parseStopCall({ jobId: "d0001", kill: "yes" }), /kill must be boolean/);
 });
 
-test("model parameters are rejected for every role and job control", () => {
+test("model parameters are rejected for every role", () => {
 	const calls = ["recon", "implement", "review", "oracle", "custom"].map(kind => ({ kind, task: "fixture" }));
-	for (const call of [...calls, { jobId: "d0001" }, { jobId: "d0001", wrap: true }, { jobId: "d0001", cancel: true }]) {
+	for (const call of calls) {
 		for (const model of ["hosted/override", " ", "", null, undefined, 42]) {
 			assert.throws(() => parseDelegateCall({ ...call, model }, callConfig), /model is not a supported parameter.*\/pi-delegate roles/);
 		}
@@ -477,88 +433,6 @@ test("fg plus bg local never overlap", async () => {
 	await scheduler.shutdown();
 });
 
-test("onTerminal fires once after done, not on shutdown abort", async () => {
-	const terminals: string[] = [];
-	const scheduler = new JobScheduler({
-		...limits,
-		onTerminal: (snap) => terminals.push(`${snap.id}:${snap.status}:${snap.background}`),
-	});
-	const done = scheduler.enqueue(enq({ task: "ok", background: true, run: runOk(10) }));
-	assert.equal(done.background, true);
-	await scheduler.wait(done.id);
-	assert.deepEqual(terminals, [`${done.id}:done:true`]);
-
-	const blocked = new JobScheduler({
-		...limits,
-		onTerminal: (snap) => terminals.push(`shut:${snap.id}`),
-	});
-	const gate = deferred();
-	blocked.enqueue(
-		enq({
-			task: "run",
-			background: true,
-			run: async (_job, signal) => {
-				await Promise.race([
-					gate.promise,
-					new Promise<void>((resolve) => {
-						signal.addEventListener("abort", () => resolve(), { once: true });
-					}),
-				]);
-				return { text: "", exitCode: 1, stderrTail: "", stopReason: "aborted" };
-			},
-		}),
-	);
-	await waitUntil(() => blocked.list()[0]?.status === "running");
-	blocked.enqueue(enq({ task: "queued", background: true, run: runOk() }));
-	const before = terminals.length;
-	await blocked.shutdown();
-	assert.equal(terminals.length, before);
-	await scheduler.shutdown();
-});
-
-test("onTerminal throw still starts the next eligible job", async () => {
-	let calls = 0;
-	const hostedStarted = deferred();
-	const localGate = deferred();
-	const scheduler = new JobScheduler({
-		maxConcurrent: 1,
-		maxLocalConcurrent: 1,
-		maxQueued: 16,
-		onTerminal: () => {
-			calls += 1;
-			throw new Error("notify boom");
-		},
-	});
-	scheduler.enqueue(
-		enq({
-			task: "local",
-			background: true,
-			run: async () => {
-				await localGate.promise;
-				return ok;
-			},
-		}),
-	);
-	await waitUntil(() => scheduler.list().some((job) => job.status === "running"));
-	const hostedJob = scheduler.enqueue(
-		hosted({
-			task: "hosted",
-			background: true,
-			run: async () => {
-				hostedStarted.resolve();
-				return ok;
-			},
-		}),
-	);
-	assert.equal(scheduler.get(hostedJob.id).status, "queued");
-	localGate.resolve();
-	await hostedStarted.promise;
-	assert.equal(scheduler.get(hostedJob.id).status === "running" || scheduler.get(hostedJob.id).status === "done", true);
-	await scheduler.wait(hostedJob.id);
-	assert.ok(calls >= 1);
-	await scheduler.shutdown();
-});
-
 test("onChange throw still starts the next eligible job", async () => {
 	let paints = 0;
 	const hostedStarted = deferred();
@@ -594,69 +468,6 @@ test("onChange throw still starts the next eligible job", async () => {
 	assert.equal(scheduler.get(hostedJob.id).status === "running" || scheduler.get(hostedJob.id).status === "done", true);
 	localGate.resolve();
 	await scheduler.shutdown();
-});
-
-test("quiet wait returns running; events postpone quiet", async () => {
-	const gate = deferred();
-	const scheduler = new JobScheduler(limits);
-	let onEvent: ((event: unknown) => void) | undefined;
-	const job = scheduler.enqueue(
-		enq({
-			task: "hold",
-			run: async (_handle, _signal, emit) => {
-				onEvent = emit;
-				await gate.promise;
-				return ok;
-			},
-		}),
-	);
-	await waitUntil(() => scheduler.get(job.id).status === "running" && Boolean(onEvent));
-	const quiet = await scheduler.wait(job.id, { quietMs: 25 });
-	assert.equal(quiet.status, "running");
-	onEvent?.({ type: "tool_execution_start", toolName: "read", args: { path: "a.ts" } });
-	const started = Date.now();
-	const again = await scheduler.wait(job.id, { quietMs: 40 });
-	assert.equal(again.status, "running");
-	assert.ok(Date.now() - started >= 25);
-	gate.resolve();
-	await scheduler.wait(job.id);
-	await scheduler.shutdown();
-});
-
-test("post-wrap and repeated waits give quiet jobs a fresh interval without resetting activity age", async (t) => {
-	t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
-	const gate = deferred();
-	const scheduler = new JobScheduler(limits);
-	let wraps = 0;
-	const job = scheduler.enqueue(enq({ task: "silent tool", run: async (_job, signal, emit, onControl) => {
-		emit({ type: "tool_execution_start", toolCallId: "bash-1", toolName: "bash", args: { command: "long-running check" } });
-		onControl({ wrap: () => { wraps++; return true; } });
-		await gate.promise;
-		assert.equal(signal.aborted, false);
-		return ok;
-	} }));
-	try {
-		t.mock.timers.tick(100);
-		scheduler.wrap(job.id);
-		for (const quietForMs of [150, 200]) {
-			let returned = false;
-			const waiting = scheduler.wait(job.id, { quietMs: 50 }).then((snap) => { returned = true; return snap; });
-			t.mock.timers.tick(49);
-			await new Promise<void>((resolve) => setImmediate(resolve));
-			assert.equal(returned, false, "old silence must not exhaust a new wait");
-			t.mock.timers.tick(1);
-			const snap = await waiting;
-			assert.equal(snap.status, "running");
-			assert.equal(snap.wrapped, true);
-			assert.equal(snap.current?.id, "bash-1");
-			assert.equal(snap.quietForMs, quietForMs, "waiting must not invent child activity");
-		}
-		assert.equal(wraps, 1);
-	} finally {
-		gate.resolve();
-		await scheduler.wait(job.id);
-		await scheduler.shutdown();
-	}
 });
 
 test("fg wait budget includes queue time", async () => {
@@ -714,54 +525,3 @@ test("wrap steers running job; queued wrap cancels", async () => {
 	await scheduler.shutdown();
 });
 
-test("quiet wait returns queued job without waiting forever", async () => {
-	const gate = deferred();
-	const scheduler = new JobScheduler(limits);
-	scheduler.enqueue(
-		enq({
-			task: "hold",
-			run: async () => {
-				await gate.promise;
-				return ok;
-			},
-		}),
-	);
-	const queued = scheduler.enqueue(enq({ task: "later", run: runOk() }));
-	assert.equal(queued.status, "queued");
-	assert.ok((queued.quietForMs ?? -1) >= 0);
-	const timed = await scheduler.wait(queued.id, { quietMs: 25 });
-	assert.equal(timed.status, "queued");
-	assert.equal(timed.reason, "gpu");
-	gate.resolve();
-	await scheduler.shutdown();
-});
-
-test("promoteBackground detaches fg abort", async () => {
-	const scheduler = new JobScheduler(limits);
-	const ac = new AbortController();
-	const gate = deferred();
-	let sawAbort = false;
-	const job = scheduler.enqueue(
-		enq({
-			task: "fg",
-			cancelOnAbort: ac.signal,
-			run: async (_job, signal) => {
-				signal.addEventListener("abort", () => {
-					sawAbort = true;
-				});
-				await gate.promise;
-				return ok;
-			},
-		}),
-	);
-	await waitUntil(() => scheduler.get(job.id).status === "running");
-	const bg = scheduler.promoteBackground(job.id);
-	assert.equal(bg.background, true);
-	ac.abort();
-	await sleep(20);
-	assert.equal(sawAbort, false);
-	assert.equal(scheduler.get(job.id).status, "running");
-	gate.resolve();
-	await scheduler.wait(job.id);
-	await scheduler.shutdown();
-});

@@ -245,9 +245,9 @@ export async function panelProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext)
 		assert.ok(frames > before, "widget requestRender must schedule a real renderer frame");
 	};
 	const host = widgetHost(() => tui.requestRender(), tui); const entries: any[] = [];
-	const handlers = new Map<string, Function>(); let tool: any;
+	const handlers = new Map<string, Function>(); let tool: any, stop: any;
 	const runs: Array<{ input: RunChildInput; resolve: (result: ChildResult) => void }> = [];
-	withRoleModels({ recon: "local-qwen38/qwen38-q4km" }, () => delegate({ ...pi, registerTool: (t: any) => { tool = t; }, registerCommand() {}, registerMessageRenderer() {},
+	withRoleModels({ recon: "local-qwen38/qwen38-q4km" }, () => delegate({ ...pi, registerTool: (t: any) => { if (t.name === "delegate") tool = t; else stop = t; }, registerCommand() {}, registerMessageRenderer() {},
 		on: (name: string, fn: Function) => handlers.set(name, fn),
 		appendEntry: (customType: string, data: any) => entries.push({ type: "custom", customType, data }),
 		sendMessage() { throw new Error("busy parent must not notify"); },
@@ -268,7 +268,7 @@ export async function panelProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext)
 	tui.addChild(transcript); tui.addChild(host.container);
 	tui.addChild(new Text("> editor", 0, 0)); tui.addChild(new Text("footer", 0, 0));
 	const launch = async (id: string, options: object = {}) => {
-		const args = { kind: "recon", task: "Read a file", background: true, ...options };
+		const args = { kind: "recon", task: "Read a file", ...options };
 		let result: any; let invalidations = 0;
 		const context: any = { toolCallId: id, args, state: {}, expanded: false, isPartial: true, isError: false,
 			invalidate: () => { invalidations++; tui.requestRender(); } };
@@ -338,19 +338,19 @@ export async function panelProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext)
 		runs[1].input.onEvent?.({ type: "tool_execution_start", toolName: "read", toolCallId: "next-read", args: { path: "two.ts" } });
 		await afterFrame(beforeFrame); noReset();
 		beforeFrame = frames;
-		await tool.execute("cancel", { jobId: queued.result.details.jobId, cancel: true }, undefined, undefined, testCtx);
+		await stop.execute("cancel", { jobId: queued.result.details.jobId, kill: true }, undefined, undefined, testCtx);
 		await afterFrame(beforeFrame);
 		assert.ok(!tui.captureRenderState().previousLines.some((s: string) => s.includes("delegate  ")), "idle widget height/content must be removed on screen");
-		const promoted = await launch("promoted", { background: false, timeoutMs: 1 });
-		assert.equal(promoted.result.details.background, true);
-		const promotedBefore = promoted.render(100); frame(); writes.length = 0; beforeFrame = frames;
-		runs.at(-1)!.input.onEvent?.({ type: "tool_execution_start", toolName: "bash", toolCallId: "promoted-bash", args: { command: "ls" } });
-		assert.deepEqual(promoted.render(100), promotedBefore); await afterFrame(beforeFrame); noReset();
+		const reused = await launch("reused");
+		assert.equal(reused.result.details.background, true);
+		const reusedBefore = reused.render(100); frame(); writes.length = 0; beforeFrame = frames;
+		runs.at(-1)!.input.onEvent?.({ type: "tool_execution_start", toolName: "bash", toolCallId: "reused-bash", args: { command: "ls" } });
+		assert.deepEqual(reused.render(100), reusedBefore); await afterFrame(beforeFrame); noReset();
 		assert.equal(host.calls.filter((c) => typeof c.content === "function").length, 1, "all activity and idle/reuse keep one mount");
 	} finally {
 		try { await handlers.get("session_shutdown")?.(); }
 		finally { tui.stop({ preserveScreen: true }); }
 	}
 	assert.equal(host.widgets.has("delegate"), false);
-	return { stableScrollback: true, bottomAnchored: true, fullPinnedCards: true, terminalWithoutCollect: true, queuedAndPromoted: true, singleMount: true, noModelCalls: true };
+	return { stableScrollback: true, bottomAnchored: true, fullPinnedCards: true, terminalWithoutCollect: true, queuedAndReused: true, singleMount: true, noModelCalls: true };
 }

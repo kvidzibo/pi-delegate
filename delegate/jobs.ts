@@ -1,4 +1,4 @@
-import { isFailedChildResult, MAX_TIMER_MS, normalizeTask, normalizeTimeoutMs } from "../child-runtime/policy.ts";
+import { isFailedChildResult, MAX_TIMER_MS, normalizeTask } from "../child-runtime/policy.ts";
 import { DEFAULT_WRAP_MESSAGE, type ChildControl, type ChildResult } from "../child-runtime/spawn.ts";
 import { copyFinalizationProgress, type FinalizationProgress } from "../child-runtime/guard-protocol.ts";
 import { assertKind, type Kind } from "./config.ts";
@@ -67,7 +67,6 @@ export type JobSnapshot = {
 	thinking?: boolean;
 	tg?: string;
 	answer?: string;
-	responseFile?: string;
 	exitCode?: number;
 	stopReason?: string;
 	stderrTail?: string;
@@ -104,7 +103,6 @@ export type EnqueueInput = {
 
 export type WaitInput = {
 	timeoutMs?: number;
-	quietMs?: number;
 	signal?: AbortSignal;
 	onSnapshot?: (snap: JobSnapshot) => void;
 };
@@ -115,23 +113,8 @@ export type SchedulerLimits = {
 	maxQueued: number;
 };
 
-export type ParsedCall =
-	| {
-			mode: "spawn";
-			background: boolean;
-			kind: Kind;
-			task: string;
-			timeoutMs: number;
-			cwd?: string;
-	  }
-	| {
-			mode: "collect";
-			jobId: string;
-			peek: boolean;
-			waitMs?: number;
-			wrap?: boolean;
-			cancel?: boolean;
-	  };
+export type ParsedCall = { kind: Kind; task: string; cwd?: string };
+export type ParsedStop = { jobId: string; kill: boolean };
 
 type InternalJob = {
 	onComplete?: EnqueueInput["onComplete"];
@@ -163,7 +146,6 @@ type InternalJob = {
 	listeners: Set<(snap: JobSnapshot) => void>;
 	cancelAbort?: { signal: AbortSignal; onAbort: () => void };
 	background: boolean;
-	terminalEmitted: boolean;
 	accountingSettled: boolean;
 	recordingError?: string;
 	wrapped: boolean;
@@ -188,64 +170,33 @@ function optionalString(value: unknown): string | undefined {
 	return trimmed.length > 0 ? trimmed : undefined;
 }
 
-export function parseDelegateCall(
-	params: unknown,
-	config: { maxTaskChars: number; defaultTimeoutMs: number; maxTimeoutMs: number },
-): ParsedCall {
-	const input = asRecord(params);
-	if (Object.hasOwn(input, "model")) {
+/** Some providers fill unused optional fields with null or blank strings. */
+function presentFields(params: unknown): Record<string, unknown> {
+	return Object.fromEntries(Object.entries(asRecord(params)).filter(([, value]) =>
+		value !== null && !(typeof value === "string" && value.trim() === "")));
+}
+
+export function parseDelegateCall(params: unknown, config: { maxTaskChars: number }): ParsedCall {
+	const rec = presentFields(params);
+	if (Object.hasOwn(asRecord(params), "model")) {
 		throw new Error("delegate refused: model is not a supported parameter. Configure the role model with /pi-delegate roles.");
 	}
-	// Some providers fill unused optional fields with null or blank strings.
-	const rec = Object.fromEntries(Object.entries(input).filter(([, value]) =>
-		value !== null && !(typeof value === "string" && value.trim() === "")));
-
-	if (rec.background !== undefined && rec.background !== true && rec.background !== false) {
-		throw new Error("delegate refused: background must be boolean.");
-	}
-	if (rec.wrap !== undefined && rec.wrap !== true && rec.wrap !== false) {
-		throw new Error("delegate refused: wrap must be boolean.");
-	}
-	if (rec.cancel !== undefined && rec.cancel !== true && rec.cancel !== false) {
-		throw new Error("delegate refused: cancel must be boolean.");
-	}
-	const jobId = optionalString(rec.jobId);
-	if ((rec.wrap === true || rec.cancel === true) && !jobId) {
-		throw new Error("delegate refused: wrap/cancel require jobId.");
-	}
-	if (jobId) {
-		if (rec.background === true) throw new Error("delegate refused: jobId cannot combine with background.");
-		if (rec.wrap === true && rec.cancel === true) {
-			throw new Error("delegate refused: wrap cannot combine with cancel.");
+	for (const retired of ["jobId", "wrap", "cancel", "background", "timeoutMs"]) {
+		if (rec[retired] !== undefined) {
+			throw new Error(`delegate refused: ${retired} is no longer supported. Children always run in the background and their results arrive as messages; use delegate_stop to wrap up or kill one.`);
 		}
-		if (rec.kind !== undefined || rec.task !== undefined || rec.cwd !== undefined) {
-			throw new Error("delegate refused: jobId cannot combine with spawn fields.");
-		}
-		const raw = rec.timeoutMs;
-		const collect: Extract<ParsedCall, { mode: "collect" }> = { mode: "collect", jobId, peek: false };
-		if (rec.wrap === true) collect.wrap = true;
-		if (rec.cancel === true) collect.cancel = true;
-		if (raw === undefined || raw === null) return collect;
-		if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0 || raw > MAX_TIMER_MS) {
-			throw new Error(`delegate refused: timeoutMs must be an integer in [0, ${MAX_TIMER_MS}].`);
-		}
-		collect.waitMs = raw;
-		collect.peek = raw === 0;
-		return collect;
 	}
-	const kind = assertKind(rec.kind);
-	const task = normalizeTask(rec.task, config.maxTaskChars, "delegate");
-	const timeoutMs = normalizeTimeoutMs(rec.timeoutMs, config, "delegate");
-	const parsed: ParsedCall = {
-		mode: "spawn",
-		background: rec.background !== false,
-		kind,
-		task,
-		timeoutMs,
-	};
-	const cwd = typeof rec.cwd === "string" ? rec.cwd : undefined;
-	if (cwd !== undefined) parsed.cwd = cwd;
+	const parsed: ParsedCall = { kind: assertKind(rec.kind), task: normalizeTask(rec.task, config.maxTaskChars, "delegate") };
+	if (typeof rec.cwd === "string") parsed.cwd = rec.cwd;
 	return parsed;
+}
+
+export function parseStopCall(params: unknown): ParsedStop {
+	const rec = presentFields(params);
+	const jobId = optionalString(rec.jobId);
+	if (!jobId) throw new Error("delegate_stop refused: jobId is required.");
+	if (rec.kill !== undefined && rec.kill !== true && rec.kill !== false) throw new Error("delegate_stop refused: kill must be boolean.");
+	return { jobId, kill: rec.kill === true };
 }
 
 export class JobScheduler {
@@ -261,11 +212,10 @@ export class JobScheduler {
 	private readonly resourcePollMs: number;
 	private resourceTimer?: ReturnType<typeof setTimeout>;
 	private readonly onChange?: (snap?: JobSnapshot) => void;
-	private readonly onTerminal?: (snap: JobSnapshot) => void;
 	private readonly onSettled?: (snap: JobSnapshot) => string | void;
 
 	constructor(input: SchedulerLimits & { capacity?: CapacityBroker; resourcePollMs?: number;
-		onChange?: (snap?: JobSnapshot) => void; onTerminal?: (snap: JobSnapshot) => void; onSettled?: (snap: JobSnapshot) => string | void }) {
+		onChange?: (snap?: JobSnapshot) => void; onSettled?: (snap: JobSnapshot) => string | void }) {
 		this.limits = {
 			maxConcurrent: input.maxConcurrent,
 			maxLocalConcurrent: input.maxLocalConcurrent,
@@ -275,7 +225,6 @@ export class JobScheduler {
 		this.resourcePollMs = input.resourcePollMs ?? 250;
 		if (!Number.isSafeInteger(this.resourcePollMs) || this.resourcePollMs < 10 || this.resourcePollMs > 60000) throw new Error("Invalid resource poll interval.");
 		this.onChange = input.onChange;
-		this.onTerminal = input.onTerminal;
 		this.onSettled = input.onSettled;
 	}
 
@@ -313,7 +262,6 @@ export class JobScheduler {
 			ownsMeter: !input.meter,
 			listeners: new Set(),
 			background: input.background === true,
-			terminalEmitted: false,
 			accountingSettled: false,
 			wrapped: false,
 			wrapSent: false,
@@ -364,44 +312,27 @@ export class JobScheduler {
 	}
 
 	async wait(id: string, input: WaitInput = {}): Promise<JobSnapshot> {
-		for (const value of [input.timeoutMs, input.quietMs]) {
-			if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > MAX_TIMER_MS)) {
-				throw new Error(`delegate refused: wait timers must be integers in [0, ${MAX_TIMER_MS}].`);
-			}
+		if (input.timeoutMs !== undefined && (!Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 0 || input.timeoutMs > MAX_TIMER_MS)) {
+			throw new Error(`delegate refused: wait timers must be integers in [0, ${MAX_TIMER_MS}].`);
 		}
 		const job = this.find(id);
 		if (!job) throw new Error(`delegate refused: unknown jobId ${id}.`);
 		const peek = input.timeoutMs === 0;
-		const waitStartedAt = Date.now();
 		const snap = this.snapshot(job);
 		this.safeSnapshot(input.onSnapshot, this.snapshot(job));
 		if (peek || this.terminal(job)) return snap;
 		return new Promise((resolve) => {
 			let settled = false;
 			let timer: ReturnType<typeof setTimeout> | undefined;
-			let quietTimer: ReturnType<typeof setTimeout> | undefined;
 			const finish = (): void => {
 				if (settled) return;
 				settled = true;
 				cleanup();
 				resolve(this.snapshot(job));
 			};
-			const armQuiet = (): void => {
-				if (quietTimer) {
-					clearTimeout(quietTimer);
-					quietTimer = undefined;
-				}
-				if (!input.quietMs || input.quietMs <= 0) return;
-				if (job.status !== "running" && job.status !== "queued") return;
-				// Old silence must not exhaust a fresh wait, especially just after wrap-up.
-				const last = Math.max(waitStartedAt, job.lastEventAt ?? job.startedAt ?? job.queuedAt);
-				const remaining = input.quietMs - (Date.now() - last);
-				quietTimer = setTimeout(finish, Math.max(0, remaining));
-			};
 			const onSnap = (next: JobSnapshot): void => {
 				this.safeSnapshot(input.onSnapshot, next);
 				if (this.terminal(job)) finish();
-				else armQuiet();
 			};
 			const onAbort = (): void => {
 				finish();
@@ -410,7 +341,6 @@ export class JobScheduler {
 				job.listeners.delete(onSnap);
 				input.signal?.removeEventListener("abort", onAbort);
 				if (timer) clearTimeout(timer);
-				if (quietTimer) clearTimeout(quietTimer);
 			};
 			job.listeners.add(onSnap);
 			if (input.signal) {
@@ -423,19 +353,8 @@ export class JobScheduler {
 			if (input.timeoutMs !== undefined && input.timeoutMs > 0) {
 				timer = setTimeout(finish, input.timeoutMs);
 			}
-			armQuiet();
 			if (this.terminal(job)) finish();
 		});
-	}
-
-	promoteBackground(id: string): JobSnapshot {
-		const job = this.find(id);
-		if (!job) throw new Error(`delegate refused: unknown jobId ${id}.`);
-		if (job.controller.signal.aborted || this.terminal(job)) return this.snapshot(job);
-		job.background = true;
-		this.detachAbort(job);
-		this.notify(job);
-		return this.snapshot(job);
 	}
 
 	wrap(id: string, message?: string): JobSnapshot {
@@ -480,11 +399,7 @@ export class JobScheduler {
 			try {
 				this.notify(job);
 			} finally {
-				try {
-					this.emitTerminal(job);
-				} finally {
-					this.pump();
-				}
+				this.pump();
 			}
 			return;
 		}
@@ -627,7 +542,6 @@ export class JobScheduler {
 		if (tg) snap.tg = tg;
 		if (job.result) {
 			snap.answer = job.result.text;
-			if (job.result.responseFile) snap.responseFile = job.result.responseFile;
 			snap.exitCode = job.result.exitCode;
 			snap.stopReason = job.result.stopReason;
 			snap.stderrTail = job.result.stderrTail;
@@ -757,7 +671,7 @@ export class JobScheduler {
 		if (this.terminal(job)) return;
 		job.status = "failed"; job.stopReason = "resource-error"; job.exitCode = 1;
 		job.errorMessage = `Shared resource unavailable: ${String(error)}`;
-		this.releaseRuntime(job); this.notify(job); this.emitTerminal(job);
+		this.releaseRuntime(job); this.notify(job);
 	}
 
 	private releaseLeaseOnly(job: InternalJob): boolean {
@@ -837,24 +751,8 @@ export class JobScheduler {
 			try {
 				this.notify(job);
 			} finally {
-				try {
-					this.emitTerminal(job);
-				} finally {
-					this.pump();
-				}
+				this.pump();
 			}
-		}
-	}
-
-	private emitTerminal(job: InternalJob): void {
-		if (job.terminalEmitted) return;
-		if (!this.terminal(job)) return;
-		job.terminalEmitted = true;
-		if (this.closed || !this.onTerminal) return;
-		try {
-			this.onTerminal(this.snapshot(job));
-		} catch {
-			/* notify errors must not break the scheduler */
 		}
 	}
 }

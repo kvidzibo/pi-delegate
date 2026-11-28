@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { trackFinished } from "./finished.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -22,35 +23,35 @@ export async function sharedCapacityProbe(pi: ExtensionAPI, ctx: ExtensionComman
 	const factory = () => {
 		let tool: any;
 		const handlers = new Map<string, Function>();
-		withRoleModels({ recon: "local-qwen38/qwen38-q4km", implement: "ollama/other", review: "hosted/test" }, () => delegate({ ...pi, registerTool: (value: unknown) => { tool = value; }, registerCommand: () => {}, registerMessageRenderer: () => {},
-			on: (event: string, handler: Function) => { handlers.set(event, handler); },
-		} as ExtensionAPI, async input => {
+		const { api, finished } = trackFinished({ ...pi, registerTool: (value: any) => { if (value.name === "delegate") tool = value; }, registerCommand: () => {}, registerMessageRenderer: () => {},
+			sendMessage: () => {}, on: (event: string, handler: Function) => { handlers.set(event, handler); } });
+		withRoleModels({ recon: "local-qwen38/qwen38-q4km", implement: "ollama/other", review: "hosted/test" }, () => delegate(api as unknown as ExtensionAPI, async input => {
 			starts.push(input);
 			if (input.task === "hold") await new Promise<void>(resolve => { release = resolve; input.signal?.addEventListener("abort", () => resolve(), { once: true }); });
 			return { text: "mock evidence", exitCode: 0, stopReason: "stop", stderrTail: "" };
 		}));
 		cleanups.push(() => handlers.get("session_shutdown")?.());
-		return (params: unknown) => tool.execute(`capacity-${Math.random()}`, params, undefined, undefined, testCtx);
+		return { run: (params: unknown) => tool.execute(`capacity-${Math.random()}`, params, undefined, undefined, testCtx), finished };
 	};
-	const a = factory(), b = factory();
+	const { run: a, finished: finishedA } = factory(), { run: b, finished: finishedB } = factory();
 	try {
-		const first = await a({ kind: "recon", task: "hold", background: true });
+		const first = await a({ kind: "recon", task: "hold" });
 		assert.equal(starts[0].model, "local-qwen38/qwen38-q4km");
 		assert.ok(starts[0].resourceLease); assert.equal(starts[0].leaseStartupMs, 15000);
 		assert.equal(starts[0].execution, undefined, "shared capacity must not enable finalization deadlines");
-		const second = await b({ kind: "implement", task: "wait", background: true });
+		const second = await b({ kind: "implement", task: "wait" });
 		assert.equal(second.details.status, "queued"); assert.equal(second.details.reason, "resource");
 		assert.match(second.content[0].text, /shared resource/);
-		const hosted = await b({ kind: "review", task: "hosted", background: false });
-		assert.equal(hosted.details.ok, true); assert.equal(starts.length, 2);
+		const hosted = await b({ kind: "review", task: "hosted" });
+		assert.equal((await finishedB(hosted.details.jobId)).ok, true); assert.equal(starts.length, 2);
 		assert.equal(starts[1].model, "hosted/test");
 		assert.equal(starts[1].resourceLease, undefined); assert.equal(starts[1].leaseStartupMs, undefined);
 		const beforePolls = widgetUpdates.length;
 		await new Promise(resolve => setTimeout(resolve, 1200));
 		assert.equal(widgetUpdates.length, beforePolls, "unchanged resource-wait polls must not emit time-only RPC widgets");
 		assert.doesNotMatch(widgetUpdates.flat().join("\n"), /elapsed \d|queued for \d| · (?:queued )?\d+(?:s|m|h)\b/, "RPC cards must not project a live clock");
-		release(); await a({ jobId: first.details.jobId });
-		assert.equal((await b({ jobId: second.details.jobId })).details.status, "done");
+		release(); await finishedA(first.details.jobId);
+		assert.equal((await finishedB(second.details.jobId)).status, "done");
 		assert.equal(starts[2].model, "ollama/other");
 		assert.ok(starts[2].resourceLease);
 	} finally { release?.(); await Promise.all(cleanups.map(fn => fn())); }

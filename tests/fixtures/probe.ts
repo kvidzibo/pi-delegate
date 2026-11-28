@@ -9,6 +9,7 @@ import { cardProbe } from "./cards.ts";
 import { resultProbe } from "./results.ts";
 import { panelProbe } from "./panel.ts";
 import { backgroundProbe } from "./background.ts";
+import { trackFinished } from "./finished.ts";
 import { uxProbe } from "./ux.ts";
 import { savingsProbe } from "./savings.ts";
 import { sharedCapacityProbe } from "./local.ts";
@@ -61,9 +62,10 @@ export default function probe(pi: ExtensionAPI) {
 	register("delegate-ux-probe", uxProbe);
 	register("delegate-load-probe", async ctx => {
 		const tools = pi.getAllTools().filter((tool) => tool.sourceInfo.source !== "builtin");
-		assert.deepEqual(tools.map((tool) => tool.name), ["delegate"]);
-		assert.equal(Object.hasOwn(tools[0].parameters.properties, "model"), false);
-		assert.ok(tools[0].promptGuidelines?.some(rule => rule.includes("per-call model overrides are not supported")));
+		assert.deepEqual(tools.map((tool) => tool.name), ["delegate", "delegate_stop"]);
+		assert.deepEqual(Object.keys(tools[0].parameters.properties), ["kind", "task", "cwd"]);
+		assert.deepEqual(Object.keys(tools[1].parameters.properties), ["jobId", "kill"]);
+		assert.ok(tools[0].promptGuidelines?.some(rule => rule.includes("Roles fix the model")));
 		assert.equal(tools[0].promptGuidelines?.length, 9);
 		assert.ok(!pi.getCommands().some(c => c.name === "delegate-local"));
 		const policyPath = join(getAgentDir(), "response-format.json");
@@ -143,12 +145,13 @@ export default function probe(pi: ExtensionAPI) {
 		const handlers = new Map<string, Function>(), commands = new Map<string, any>();
 		let tool: any, finish: (() => void) | undefined;
 		const launches: any[] = [], notices: string[] = [], checks: string[] = [];
-		const factory = () => delegate({ ...pi,
-			registerTool: (definition: unknown) => { tool = definition; },
+		const tracked = trackFinished({ ...pi,
+			registerTool: (definition: any) => { if (definition.name === "delegate") tool = definition; },
 			registerCommand: (name: string, command: unknown) => commands.set(name, command),
 			registerMessageRenderer: () => {}, on: (event: string, handler: Function) => { handlers.set(event, handler); },
-			setModel: () => { throw new Error("Must not change the parent model"); },
-		} as unknown as ExtensionAPI, async input => {
+			setModel: () => { throw new Error("Must not change the parent model"); }, sendMessage: () => {},
+		});
+		const factory = () => delegate(tracked.api as unknown as ExtensionAPI, async input => {
 			// Saving a model or reasoning level starts the role once with those settings.
 			if (input.task === "Reply with exactly: OK") { checks.push(`${input.model} ${input.thinking} ${input.tools.join(",")}`); return { text: "OK", exitCode: 0, stderrTail: "" }; }
 			launches.push(input);
@@ -240,8 +243,8 @@ export default function probe(pi: ExtensionAPI) {
 		try {
 			factory();
 			await handlers.get("session_start")?.({}, testCtx);
-			const running = await call({ kind: "recon", task: "hold", background: true });
-			const queued = await call({ kind: "recon", task: "queued", background: true });
+			const running = await call({ kind: "recon", task: "hold" });
+			const queued = await call({ kind: "recon", task: "queued" });
 			assert.equal(queued.details.status, "queued");
 			let unchangedRoles = 0, unchangedReasoning = 0;
 			await commands.get("pi-delegate").handler("models", { ...testCtx, ui: { ...testCtx.ui,
@@ -284,7 +287,7 @@ export default function probe(pi: ExtensionAPI) {
 			assert.equal(fresh.details.model, selected);
 			assert.equal(fresh.details.ok, true);
 			finish!();
-			await call({ jobId: running.details.jobId }); await call({ jobId: queued.details.jobId });
+			await tracked.finished(running.details.jobId); await tracked.finished(queued.details.jobId);
 			assert.deepEqual(launches.map(input => input.model), [oldModel, selected, oldModel]);
 			assert.deepEqual(checks, [`${selected} medium read,bash`, `${selected} max read,bash`]);
 			assert.ok(launches.every(input => !("offline" in input)));
@@ -479,15 +482,15 @@ export default function probe(pi: ExtensionAPI) {
 		const handlers = new Map<string, Function>();
 		delegate({
 			...pi,
-			registerTool: (definition: unknown) => { tool = definition; },
+			registerTool: (definition: any) => { if (definition.name === "delegate") tool = definition; },
 			on: (event: string, handler: Function) => { handlers.set(event, handler); },
 			registerMessageRenderer: () => {},
 			registerCommand: () => {},
 		} as ExtensionAPI);
 		const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text, italic: (text: string) => text };
-		const result = await tool.execute("invalid", { jobId: "missing" }, undefined, undefined, { cwd: process.cwd(), hasUI: false });
+		const result = await tool.execute("invalid", { kind: "missing", task: "Offline" }, undefined, undefined, { cwd: process.cwd(), hasUI: false });
 		assert.equal(result.details.ok, false);
-		const message = "delegate refused: unknown jobId missing.";
+		const message = "delegate refused: unknown role missing.";
 		const outputs = [
 			result,
 			{ content: [{ type: "text", text: message }] }, // schema/host error without details
@@ -511,6 +514,7 @@ export default function probe(pi: ExtensionAPI) {
 		assert.ok(archived.render(16).every((line: string) => visibleWidth(line) <= 16));
 		const toolResult = handlers.get("tool_result");
 		assert.deepEqual(toolResult?.({ toolName: "delegate", details: { ok: false } }), { isError: true });
+		assert.deepEqual(toolResult?.({ toolName: "delegate_stop", details: { ok: false } }), { isError: true });
 		assert.equal(toolResult?.({ toolName: "delegate", details: { ok: true } }), undefined);
 		assert.equal(toolResult?.({ toolName: "other", details: { ok: false } }), undefined);
 		assert.equal(toolResult?.({ toolName: "delegate" }), undefined);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { trackFinished } from "./finished.ts";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -6,7 +7,6 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import delegate from "../../delegate/index.ts";
 import { capabilityContent, describeCapabilities } from "../../delegate/capabilities.ts";
 import { describeOutcome, outcomeContent } from "../../delegate/outcomes.ts";
-import { durationContent } from "../../delegate/display.ts";
 import type { RunChildInput } from "../../delegate/spawn.ts";
 import type { ChildResult } from "../../child-runtime/spawn.ts";
 
@@ -41,9 +41,9 @@ export async function capabilitiesProbe(pi: ExtensionAPI, ctx: ExtensionCommandC
 			let tool: any, seq = 0;
 			const handlers = new Map<string, Function>();
 			const runs: Array<{ input: RunChildInput; resolve: (result: ChildResult) => void }> = [];
-			delegate({ ...pi, registerTool: (next: any) => { tool = next; }, registerCommand() {}, registerMessageRenderer() {},
-				on: (event: string, handler: Function) => handlers.set(event, handler), appendEntry() {}, sendMessage() {},
-			} as unknown as ExtensionAPI, input => new Promise(resolve => {
+			const { api, finished } = trackFinished({ ...pi, registerTool: (next: any) => { if (next.name === "delegate") tool = next; }, registerCommand() {}, registerMessageRenderer() {},
+				on: (event: string, handler: Function) => handlers.set(event, handler), appendEntry() {}, sendMessage() {} });
+			delegate(api as unknown as ExtensionAPI, input => new Promise(resolve => {
 				runs.push({ input, resolve });
 				input.signal?.addEventListener("abort", () => resolve({ text: "Cancelled", exitCode: 1, stopReason: "aborted", stderrTail: "" }), { once: true });
 			}));
@@ -51,25 +51,23 @@ export async function capabilitiesProbe(pi: ExtensionAPI, ctx: ExtensionCommandC
 			const call = (params: object, onUpdate?: (result: any) => void) => tool.execute(`cap-${index}-${++seq}`, params, undefined, onUpdate, testCtx);
 			const check = (result: any) => {
 				assert.deepEqual(result.details.capabilities, expected);
-				assert.deepEqual(result.content.slice(1), [...durationContent(result.details.durationMs), ...capabilityContent(expected), ...outcomeContent(result.details.outcome)]);
-				assert.ok(Buffer.byteLength(result.content[1].text) <= 512);
+				assert.deepEqual(result.content.slice(1), capabilityContent(expected));
 				assert.equal(result.details.outcome.taskAssessment, "not-performed");
 				assert.ok(result.content.slice(1).every((part: any) => Buffer.byteLength(part.text) <= 512));
 			};
 			await handlers.get("session_start")?.({}, testCtx);
 			try {
-				const accepted = await call({ kind: "recon", task: "Offline capability fixture", background: true }, update => {
+				const accepted = await call({ kind: "recon", task: "Offline capability fixture" }, update => {
 					if (update.details.capabilities) update.details.capabilities.tools.length = 0;
 					throw new Error("Owned observer failure");
 				});
 				check(accepted); assert.equal(accepted.details.status, "running");
 				assert.deepEqual(runs[0].input.tools, tools); assert.equal(runs[0].input.model, "hosted/mock");
 				accepted.details.capabilities.tools.length = 0;
-				check(await call({ jobId: accepted.details.jobId, timeoutMs: 0 }));
 				runs[0].resolve({ text: "Evidence report.", model: "hosted/observed", exitCode: 0, stderrTail: "",
 					evidence: { source: "rpc", taskSent: true, agentSettled: true, finalizedMessages: 2, retainedResponses: 1,
 						omittedPhases: 0, unansweredWrap: false, openResponse: false, partialResponseRetained: false } });
-				const done = await call({ jobId: accepted.details.jobId }); check(done);
+				const done = { content: accepted.content, details: await finished(accepted.details.jobId) }; check(done);
 				assert.equal(done.details.model, "hosted/observed"); assert.equal(done.details.answer, "Evidence report.");
 				const metadata = JSON.parse(readFileSync(join(dirname(done.details.sessionFile), "metadata.json"), "utf8"));
 				assert.deepEqual(metadata.capabilities, expected); assert.deepEqual(metadata.tools, tools);
@@ -92,13 +90,14 @@ export async function capabilitiesProbe(pi: ExtensionAPI, ctx: ExtensionCommandC
 					assert.match(text, /Failure reason/); assert.doesNotMatch(text, /Configured capabilities|Shell tools|filesystem sandbox|Worker execution:|Response lifecycle:/);
 				}
 				// A subsequent default-model launch keeps the same configured tools after all observer/result mutations.
-				const foreground = call({ kind: "recon", task: "Default-model fixture", background: false, timeoutMs: 1000 });
+				const second = await call({ kind: "recon", task: "Default-model fixture" }); check(second);
 				assert.deepEqual(runs[1].input.tools, tools); assert.equal(runs[1].input.model, "hosted/mock");
-				runs[1].resolve({ text: "Default evidence.", exitCode: 0, stderrTail: "" }); check(await foreground);
+				runs[1].resolve({ text: "Default evidence.", exitCode: 0, stderrTail: "" });
+				assert.deepEqual((await finished(second.details.jobId)).capabilities, expected);
 				assert.equal(runs.length, 2);
 			} finally { await handlers.get("session_shutdown")?.(); unlinkSync(configPath); }
 		}
-		// A foreground failure can settle before renderCall registers its observer.
+		// A failure can settle before renderCall registers its observer.
 		// Exercise the real readRow/renderer boundary, not only the card store.
 		const release = join(ctx.cwd, "release-hook");
 		writeFileSync(configPath, JSON.stringify({ agents: { recon: { model: "hosted/mock", completionHook: {
@@ -106,30 +105,30 @@ export async function capabilitiesProbe(pi: ExtensionAPI, ctx: ExtensionCommandC
 		} } } }), { flag: "wx", mode: 0o600 });
 		let tool: any;
 		const handlers = new Map<string, Function>();
-		delegate({ ...pi, registerTool: (next: any) => { tool = next; }, registerCommand() {}, registerMessageRenderer() {},
-			on: (event: string, handler: Function) => handlers.set(event, handler), appendEntry() {}, sendMessage() {},
-		} as unknown as ExtensionAPI, async () => ({ text: "Original worker failure.", exitCode: 1, stopReason: "error", stderrTail: "" }));
+		const { api, finished } = trackFinished({ ...pi, registerTool: (next: any) => { if (next.name === "delegate") tool = next; }, registerCommand() {}, registerMessageRenderer() {},
+			on: (event: string, handler: Function) => handlers.set(event, handler), appendEntry() {}, sendMessage() {} });
+		delegate(api as unknown as ExtensionAPI, async () => ({ text: "Original worker failure.", exitCode: 1, stopReason: "error", stderrTail: "" }));
 		const testCtx: any = { ...ctx, hasUI: false, sessionManager: { getSessionId: () => "failed-hook-row", getSessionFile: () => undefined, getBranch: () => [] } };
 		await handlers.get("session_start")?.({}, testCtx);
 		try {
-			const args = { kind: "recon", task: "Offline failed hook row", background: false };
+			const args = { kind: "recon", task: "Offline failed hook row" };
 			const result = await tool.execute("failed-hook-origin", args, undefined, undefined, testCtx);
-			assert.equal(result.isError, true); assert.equal(result.details.status, "failed");
-			assert.equal(result.details.completionHook.status, "running");
+			const failed = await finished(result.details.jobId);
+			assert.equal(failed.status, "failed"); assert.equal(failed.completionHook.status, "running");
 			let invalidations = 0;
-			const row = { toolCallId: "failed-hook-origin", state: {}, isError: true, invalidate() { invalidations++; } };
+			const row = { toolCallId: "failed-hook-origin", state: {}, isError: false, invalidate() { invalidations++; } };
 			tool.renderCall(args, theme, row);
 			const view = tool.renderResult(result, { expanded: false, isPartial: false }, theme, row);
 			assert.match(view.render(100).join("\n"), /Completion hook: running/);
 			writeFileSync(release, "finish", { flag: "wx" });
 			let collected: any;
 			for (let i = 0; i < 500; i++) {
-				collected = await tool.execute("hook-collect", { jobId: result.details.jobId, timeoutMs: 0 }, undefined, undefined, testCtx);
-				if (collected.details.completionHook.status !== "running") break;
+				collected = await finished(result.details.jobId);
+				if (collected.completionHook.status !== "running") break;
 				await new Promise(resolve => setTimeout(resolve, 10));
 			}
-			assert.equal(collected.details.completionHook.status, "succeeded");
-			assert.equal(collected.isError, true); assert.ok(invalidations > 0);
+			assert.equal(collected.completionHook.status, "succeeded");
+			assert.equal(collected.ok, false); assert.ok(invalidations > 0);
 			const text = view.render(100).join("\n");
 			assert.match(text, /Completion hook: succeeded/); assert.doesNotMatch(text, /Completion hook: running/);
 			assert.match(text, /Original worker failure/);

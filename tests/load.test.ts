@@ -7,13 +7,13 @@ import { test } from "node:test";
 import { parseProviderOwner } from "../delegate/provider-extension.ts";
 import { REPO, runPiProbe } from "./pi-cli.ts";
 
-test("package manifest loads only delegate through the installed Pi CLI", async () => {
+test("package manifest loads only the delegate tools through the installed Pi CLI", async () => {
 	const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")) as { pi?: { extensions?: string[] } };
 	assert.deepEqual(pkg.pi?.extensions, ["./delegate"]);
-	assert.deepEqual((await runPiProbe("delegate-load-probe")).result, { tools: ["delegate"] });
+	assert.deepEqual((await runPiProbe("delegate-load-probe")).result, { tools: ["delegate", "delegate_stop"] });
 });
 
-test("configured capabilities survive overlays, observers, collection, archive and rendering", async () => {
+test("configured capabilities survive overlays, observers, completion, archive and rendering", async () => {
 	assert.deepEqual((await runPiProbe("delegate-capabilities-probe")).result, {
 		configuredOnly: true, overlays: true, roleModelsKeepTools: true, detached: true, archived: true, rendered: true, noModelCalls: true,
 	});
@@ -23,7 +23,7 @@ test("installed Pi CLI tool selection preserves exact names and expands wildcard
 	for (const [input, expected] of [
 		[["read", "grep", "find", "ls", "bash"], ["read", "grep", "find", "ls", "bash"]],
 		[["read, bash, BASH", "all", "none", "unknown", "delegate"], ["read", "bash", "delegate"]],
-		[["*"], ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "delegate"]],
+		[["*"], ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "delegate", "delegate_stop"]],
 		[[" , , "], []],
 	] as Array<[string[], string[]]>) {
 		const result = (await runPiProbe("delegate-allowlist-probe", undefined, input)).result as { tools: string[] };
@@ -55,8 +55,8 @@ test("local factory instances share capacity and real lease-only children retain
 	});
 });
 
-test("package reload restores a single delegate tool through the real session lifecycle", async () => {
-	assert.deepEqual((await runPiProbe("delegate-reload-probe")).result, { tools: ["delegate"], reloaded: true });
+test("package reload restores one copy of each delegate tool through the real session lifecycle", async () => {
+	assert.deepEqual((await runPiProbe("delegate-reload-probe")).result, { tools: ["delegate", "delegate_stop"], reloaded: true });
 });
 
 test("calibrated pricing resolves in the real factory and restores snapshots", async () => {
@@ -75,7 +75,7 @@ test("real tool renderer displays errors and propagates failure to Pi", async ()
 
 test("live progress preserves scrollback and bottom-anchors the panel during growing parent output", async () => {
 	assert.deepEqual((await runPiProbe("delegate-panel-probe")).result, {
-		stableScrollback: true, bottomAnchored: true, fullPinnedCards: true, terminalWithoutCollect: true, queuedAndPromoted: true, singleMount: true, noModelCalls: true,
+		stableScrollback: true, bottomAnchored: true, fullPinnedCards: true, terminalWithoutCollect: true, queuedAndReused: true, singleMount: true, noModelCalls: true,
 	});
 });
 
@@ -85,9 +85,9 @@ test("delegate card backgrounds fill each row, follow status/theme and leave rec
 	});
 });
 
-test("all delegate return paths preserve results, promotion, parent interruption and notification contracts", async () => {
+test("all delegate result paths preserve results, headless holds, parent interruption and notification contracts", async () => {
 	assert.deepEqual((await runPiProbe("delegate-result-probe")).result, {
-		terminalContracts: true, pendingContracts: true, promotion: true, notificationConsumption: true, parentInterrupt: true, wrapPreservation: true, finalizationProgress: true, noModelCalls: true,
+		terminalContracts: true, pendingContracts: true, headlessHold: true, notificationConsumption: true, parentInterrupt: true, wrapPreservation: true, finalizationProgress: true, noModelCalls: true,
 	});
 });
 

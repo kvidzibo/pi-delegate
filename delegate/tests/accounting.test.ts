@@ -47,8 +47,7 @@ test("session infobar updates live, counts final usage once, survives resume, re
 test("shutdown and queued cancellation archive exactly once without background completion notices", async (t) => {
 	const { prompt, ui, accounting, root } = setup(t);
 	await accounting.activate("parent-a", ui);
-	let notifications = 0;
-	const scheduler = new JobScheduler({ maxConcurrent: 1, maxLocalConcurrent: 1, maxQueued: 4, onTerminal: () => { notifications++; }, onSettled: (s) => accounting.terminal(s.archive?.runId, s.id, { status: s.failed ? "failed" : "done", stopReason: s.stopReason, exitCode: s.exitCode }) });
+	const scheduler = new JobScheduler({ maxConcurrent: 1, maxLocalConcurrent: 1, maxQueued: 4, onSettled: (s) => accounting.terminal(s.archive?.runId, s.id, { status: s.failed ? "failed" : "done", stopReason: s.stopReason, exitCode: s.exitCode }) });
 	for (let i = 0; i < 2; i++) {
 		const run = accounting.create(identity, "task", prompt);
 		scheduler.enqueue({ archive: { runId: run.data.runId, sessionFile: run.paths.session }, kind: "recon", model: identity.requestedModel, local: true, task: "task", timeoutMs: 1000,
@@ -59,7 +58,6 @@ test("shutdown and queued cancellation archive exactly once without background c
 		});
 	}
 	await scheduler.shutdown();
-	assert.equal(notifications, 0);
 	const rows = readFileSync(join(root, "usage.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 	assert.equal(rows.length, 2); assert.equal(rows.filter((r) => r.startedAt).length, 1);
 	assert.equal(rows.every((r) => r.status === "failed"), true);

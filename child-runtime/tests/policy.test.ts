@@ -4,24 +4,14 @@ import { test } from "node:test";
 import {
 	assertNotNested,
 	isFailedChildResult,
-	normalizeTimeoutMs,
 	normalizeTask,
 	resolveChildCwd,
 	truncateOutput,
 } from "../policy.ts";
 
-const timeouts = { defaultTimeoutMs: 300000, maxTimeoutMs: 900000 };
-
 test("nested env refused", () => {
 	assert.throws(() => assertNotNested({ PI_DELEGATE_CHILD: "1" }), /already inside a delegate child/);
 	assert.doesNotThrow(() => assertNotNested({}));
-});
-
-test("timeout default and clamp", () => {
-	assert.equal(normalizeTimeoutMs(undefined, timeouts), 300000);
-	assert.equal(normalizeTimeoutMs(500, timeouts), 1000);
-	assert.equal(normalizeTimeoutMs(2_000_000, timeouts), 900000);
-	assert.equal(normalizeTimeoutMs(12000, timeouts), 12000);
 });
 
 test("output truncation notice", () => {

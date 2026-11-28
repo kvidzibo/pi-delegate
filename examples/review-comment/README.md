@@ -44,7 +44,7 @@ Find `<git-dir>` with `git rev-parse --absolute-git-dir`; the hook also reports 
 
 Before publishing:
 
-1. Collect the completed delegate and wait for **Completion hook: succeeded**. **A running or failed hook may leave a stale draft: never publish it as the new result.**
+1. Wait for the delegate's result message and check that it reports **Completion hook: succeeded**. **A running or failed hook may leave a stale draft: never publish it as the new result.**
 2. Check that history contains that run ID and inspect the draft.
 3. Independently verify findings, evidence, checks and pinned links.
 4. Only then post the draft or update the existing PR comment, and verify its published body. Never publish local artifact paths.

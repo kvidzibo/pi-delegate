@@ -29,25 +29,10 @@ function textContent(content: unknown): string {
 	return content.filter(c => c?.type === "text" && typeof c.text === "string").map(c => c.text).join("\n");
 }
 
-function isPoll(name: string, args: unknown): boolean {
-	if (name !== "delegate" || !args || typeof args !== "object") return false;
-	const call = args as Record<string, unknown>;
-	return typeof call.jobId === "string" && Boolean(call.jobId.trim()) && call.wrap !== true && call.cancel !== true;
-}
-
 /** One round per assistant response, including failed tools; nested batches are not extra rounds. */
-export function checkpointRound(event: Pick<TurnEndEvent, "message" | "toolResults">): boolean {
+export function checkpointRound(event: Pick<TurnEndEvent, "message">): boolean {
 	if (event.message.role !== "assistant") return false;
-	return event.message.content.some(call => {
-		if (call.type !== "toolCall") return false;
-		if (isPoll(call.name, call.arguments)) return false;
-		if (call.name === "codemode") {
-			const nested = event.toolResults.find(result => result.toolCallId === call.id)?.nestedCalls;
-			// Only exclude a batch proven to contain nothing but delegate polling.
-			if (nested?.complete && nested.calls.length && nested.calls.every(c => isPoll(c.name, c.arguments))) return false;
-		}
-		return true;
-	});
+	return event.message.content.some(call => call.type === "toolCall");
 }
 
 /** Evidence comes from the current projection: respect compaction and context edits. */
