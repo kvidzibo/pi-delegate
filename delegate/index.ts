@@ -201,7 +201,11 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		maxOutputBytes: config.maxOutputBytes,
 		send: (payload, silent) => {
 			if (hasUI) pi.sendMessage(payload, silent ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
-			else if (!silent) { outbox.push(payload); wakeHold(); }
+			else {
+				// An interrupted run has no later turn to carry its results, but a later run may be held on this delivery.
+				if (!silent) outbox.push(payload);
+				wakeHold();
+			}
 		},
 	});
 

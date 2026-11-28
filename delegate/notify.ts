@@ -91,6 +91,9 @@ function notifyDetails(snap: JobSnapshot, status: string): NotifyDetails {
 	return { jobId: snap.id, kind: snap.kind, model: snap.model, status, failed: snap.failed, preview: notifyPreview(snap) };
 }
 
+/** Every marker the child runtime leaves where it cut an answer (policy.ts, answers.ts). */
+const TRUNCATION_MARKER = /\[truncated(?: \d+ bytes)?\]|\[Responses truncated; see archived session\.\]/;
+
 /** The complete result. The child runtime caps answers too; custom runners may not. */
 export function buildNotifyPayload(snap: JobSnapshot, maxBytes?: number): NotifyPayload {
 	const status = snap.failed && snap.stopReason && snap.status === "failed" ? `failed (${snap.stopReason})` : snap.status;
@@ -102,7 +105,7 @@ export function buildNotifyPayload(snap: JobSnapshot, maxBytes?: number): Notify
 		"Worker state only; task correctness was not assessed by delegate.",
 		"",
 		answer,
-		...(/\[truncated \d+ bytes\]|\[Responses truncated; see archived session\.\]/.test(answer) && snap.archive ? ["", `Full session: ${snap.archive.sessionFile}`] : []),
+		...(TRUNCATION_MARKER.test(answer) && snap.archive ? ["", `Full session: ${snap.archive.sessionFile}`] : []),
 		...(snap.failed || snap.outcome?.limitations.length ? outcomeContent(snap.outcome).map(block => `\n${block.text}`) : []),
 		...completionHookContent(snap.completionHook).map(block => `\n${block.text}`),
 		...(snap.status === "done" && !snap.failed && mayEdit ? ["", REUSE_HINT] : []),

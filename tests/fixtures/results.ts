@@ -303,6 +303,9 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		await sleep(NOTIFY_HOLD_MS / 2);
 		parent.abort();
 		assert.equal(await Promise.race([interrupted, sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]), undefined);
+		// A run started before the dropped result's delivery must not be held on it forever.
+		await headless.handlers.get("agent_start")?.({}, { ...headlessCtx, signal: new AbortController().signal });
+		assert.equal(await Promise.race([settle([]), sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]), undefined);
 	} finally { await headless.handlers.get("session_shutdown")?.(); }
 	return { terminalContracts: true, pendingContracts: true, headlessHold: true, notificationConsumption: true, parentInterrupt: true, wrapPreservation: true, finalizationProgress: true, noModelCalls: true };
 }
