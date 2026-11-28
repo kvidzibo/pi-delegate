@@ -20,6 +20,11 @@ export async function uxProbe(ctx: any) {
 	} }, () => { reads++; return state; }, lifetime.signal);
 	try {
 		assert.match(screen(), /8 active/); assert.match(screen(), /Full task 1/);
+		for (const rows of [9, 10, 11]) {
+			tui.terminal.rows = rows;
+			assert.match(screen(), /review · hosted\/reviewer · d0001/, "keep a job row visible in short terminals");
+		}
+		tui.terminal.rows = 20;
 		view.handleInput("\x1b[F"); assert.match(screen(), /Full task 8/);
 		for (const width of [16, 40, 80]) {
 			const lines = view.render(width); assert.ok(lines.length <= tui.terminal.rows);

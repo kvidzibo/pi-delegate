@@ -1,4 +1,4 @@
-import { addTokens, emptyUsage, totalTokens } from "./usage.ts";
+import { totalTokens } from "./usage.ts";
 import type { RunRecord } from "./archive.ts";
 import { validSnapshot, validEstimate } from "./calibration.ts";
 import { isLocalModel } from "./tg.ts";
@@ -27,12 +27,12 @@ export function savingsTotals(runs: RunRecord[]): { usd: number; priced: number 
 }
 export const formatUsd = (usd: number): string => usd > 0 && usd < 0.001 ? "<$0.001" : `$${usd.toFixed(usd < 1 ? 3 : 2)}`;
 export function infobar(runs: RunRecord[]): string {
-	const usage = emptyUsage(), savings = savingsTotals(runs);
-	for (const run of latestRuns(runs)) { addTokens(usage.local, run.usage.local); addTokens(usage.hosted, run.usage.hosted); }
-	const total = totalTokens(usage);
+	const savings = savingsTotals(runs);
+	let localTokens = 0, total = 0;
+	for (const run of latestRuns(runs)) { localTokens += run.usage.local.total; total += totalTokens(run.usage); }
 	if (total === 0) return "";
 	const saved = savings.priced && savings.usd > 0 ? `|~${formatUsd(savings.usd)}` : "";
-	const localShare = usage.local.total / total * 100;
-	const local = usage.local.total > 0 ? `|${localShare < 1 ? "<1" : Math.round(localShare)}%` : "";
+	const localShare = localTokens / total * 100;
+	const local = localTokens > 0 ? `|${localShare < 1 ? "<1" : Math.round(localShare)}%` : "";
 	return `⑂ ${formatTokens(total)}${local}${saved}`;
 }
