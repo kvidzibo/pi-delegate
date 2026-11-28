@@ -184,6 +184,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	// Without a UI nothing wakes an idle parent, so its run is held open and continued with each message instead.
 	const outbox: NotifyPayload[] = [];
 	let holding = false;
+	let interrupted = false;
 	let releaseHold: (() => void) | undefined;
 	const wakeHold = (): void => { releaseHold?.(); releaseHold = undefined; };
 	const gate = new NotifyGate({
@@ -200,11 +201,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		maxOutputBytes: config.maxOutputBytes,
 		send: (payload, silent) => {
 			if (hasUI) pi.sendMessage(payload, silent ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
-			else {
-				// An interrupted run has no later turn to carry its results; release the hold either way.
-				if (!silent) outbox.push(payload);
-				wakeHold();
-			}
+			else if (!silent) { outbox.push(payload); wakeHold(); }
 		},
 	});
 
@@ -230,6 +227,9 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		// jobs cancelled here, join the context at the user's next prompt.
 		for (const snap of scheduler.list()) gate.silence(snap.id);
 		scheduler.cancelAll();
+		// Without a UI no later turn can carry these results: release a held run at once.
+		interrupted = true;
+		wakeHold();
 	};
 	const detachParentAbort = (): void => {
 		parentSignal?.removeEventListener("abort", onParentAbort);
@@ -237,6 +237,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	};
 	pi.on("agent_start", (_event, ctx) => {
 		detachParentAbort();
+		interrupted = false;
 		parentSignal = ctx.signal;
 		if (parentSignal?.aborted) onParentAbort();
 		else parentSignal?.addEventListener("abort", onParentAbort, { once: true });
@@ -246,7 +247,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		bindUi(ctx);
 		// With a UI, follow-up messages wake the idle parent and the user keeps the prompt.
 		if (hasUI) return;
-		const waiting = (): boolean => !shuttingDown && (gate.hasPending() || scheduler.hasPendingHooks() || scheduler.active().some(snap => snap.background));
+		const waiting = (): boolean => !shuttingDown && !interrupted && (gate.hasPending() || scheduler.hasPendingHooks() || scheduler.active().some(snap => snap.background));
 		holding = true;
 		try {
 			while (outbox.length === 0 && waiting()) await new Promise<void>(resolve => { releaseHold = resolve; });
@@ -488,7 +489,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 						}) : { reason: "No hosted alternative configured for this local model" };
 					} catch { savingsInfo = { reason: "Alternative pricing/calibration unavailable" }; }
 				}
-				const snap = enqueueDelegate({
+				let snap = enqueueDelegate({
 					scheduler, accounting, agent, task: parsed.task,
 					identity: {
 						parentSessionId: ctx.sessionManager.getSessionId(), parentSessionFile: ctx.sessionManager.getSessionFile(),
@@ -502,9 +503,11 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 					},
 				});
 				updateCard(snap);
-				// A job refused or cancelled before it started reports here, never in a second message.
+				// A job that ended before it started reports here, with its final hook status, never in a second message.
 				if (shouldConsume(snap)) {
 					gate.consume(snap.id);
+					await scheduler.hookSettled(snap.id);
+					snap = scheduler.get(snap.id);
 					return formatOutput({ text: buildNotifyPayload(snap, config.maxOutputBytes).content, failed: snap.failed, kind: snap.kind, model: snap.model,
 						details: uiDetails(snap, { exitCode: snap.exitCode ?? (snap.failed ? 1 : 0), answer: statusText(snap) }) });
 				}
@@ -552,7 +555,8 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				if (!pending) {
 					gate.consume(snap.id);
 					// This is the job's only report: include the final completion-hook status.
-					while (snap.completionHook?.status === "running") { await scheduler.hooksSettled(); snap = scheduler.get(jobId); }
+					await scheduler.hookSettled(jobId);
+					snap = scheduler.get(jobId);
 				}
 				updateCard(snap);
 				const text = pending ? statusText(snap) : buildNotifyPayload(snap, config.maxOutputBytes).content;

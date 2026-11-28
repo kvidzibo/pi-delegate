@@ -118,6 +118,7 @@ export type ParsedStop = { jobId: string; kill: boolean };
 
 type InternalJob = {
 	onComplete?: EnqueueInput["onComplete"];
+	hook?: Promise<void>;
 	completionHook?: CompletionHookResult;
 	resourceGroup?: ResourceGroup;
 	resourceSlot?: number;
@@ -422,7 +423,8 @@ export class JobScheduler {
 	}
 
 	hasPendingHooks(): boolean { return this.hooks.size > 0; }
-	async hooksSettled(): Promise<void> { await Promise.all(this.hooks); }
+	/** Resolves once this job's completion hook, if any has started, has reported. */
+	async hookSettled(id: string): Promise<void> { await this.find(id)?.hook; }
 
 	async shutdown(): Promise<void> {
 		this.closed = true;
@@ -595,6 +597,7 @@ export class JobScheduler {
 			this.notify(job);
 		});
 		this.hooks.add(pending);
+		job.hook = pending;
 	}
 
 	private safeSnapshot(onSnapshot: ((snap: JobSnapshot) => void) | undefined, snap: JobSnapshot): void {

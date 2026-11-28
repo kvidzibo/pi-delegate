@@ -2,7 +2,7 @@
 
 ## Goal
 
-One routing tool; do not add a second Pi parent tool. Config-defined named agents with four shipped starters. Child model is config (any Pi model id). No nesting. Extension-only: no standalone host or MCP interface ships ([migration](../MIGRATION.md)).
+`delegate` is the only launch tool and `delegate_stop` the only control tool; do not add further Pi parent tools. Config-defined named agents with four shipped starters. Child model is config (any Pi model id). No nesting. Extension-only: no standalone host or MCP interface ships ([migration](../MIGRATION.md)).
 
 Every spawn runs in the background and returns `jobId` immediately; there is no foreground spawn, wait, peek or collect. Local/GPU children share `maxLocalConcurrent` (queue, do not overlap). Hosted children use `maxConcurrent` only. Do not start/stop GPU servers.
 

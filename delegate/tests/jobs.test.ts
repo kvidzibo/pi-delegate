@@ -525,3 +525,20 @@ test("wrap steers running job; queued wrap cancels", async () => {
 	await scheduler.shutdown();
 });
 
+
+test("hookSettled waits for the job's own completion hook, not others", async () => {
+	const scheduler = new JobScheduler(limits);
+	const slow = deferred(), fast = deferred();
+	const hook = (gate: { promise: Promise<void> }) => async () => { await gate.promise; return { status: "succeeded" as const, durationMs: 1 }; };
+	const other = scheduler.enqueue(hosted({ task: "other", run: runOk(), onComplete: hook(slow) }));
+	const stopped = scheduler.enqueue(hosted({ task: "stopped", run: runOk(), onComplete: hook(fast) }));
+	await scheduler.wait(other.id); await scheduler.wait(stopped.id);
+	await scheduler.hookSettled("d-none");
+	assert.equal(scheduler.get(stopped.id).completionHook?.status, "running");
+	fast.resolve();
+	await scheduler.hookSettled(stopped.id);
+	assert.equal(scheduler.get(stopped.id).completionHook?.status, "succeeded");
+	assert.equal(scheduler.get(other.id).completionHook?.status, "running");
+	slow.resolve();
+	await scheduler.shutdown();
+});

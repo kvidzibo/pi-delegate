@@ -102,7 +102,7 @@ export function buildNotifyPayload(snap: JobSnapshot, maxBytes?: number): Notify
 		"Worker state only; task correctness was not assessed by delegate.",
 		"",
 		answer,
-		...(/\[truncated \d+ bytes\]/.test(answer) && snap.archive ? ["", `Full session: ${snap.archive.sessionFile}`] : []),
+		...(/\[truncated \d+ bytes\]|\[Responses truncated; see archived session\.\]/.test(answer) && snap.archive ? ["", `Full session: ${snap.archive.sessionFile}`] : []),
 		...(snap.failed || snap.outcome?.limitations.length ? outcomeContent(snap.outcome).map(block => `\n${block.text}`) : []),
 		...completionHookContent(snap.completionHook).map(block => `\n${block.text}`),
 		...(snap.status === "done" && !snap.failed && mayEdit ? ["", REUSE_HINT] : []),
