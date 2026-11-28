@@ -182,7 +182,7 @@ export function parseDelegateCall(params: unknown, config: { maxTaskChars: numbe
 		throw new Error("delegate refused: model is not a supported parameter. Configure the role model with /pi-delegate roles.");
 	}
 	for (const retired of ["jobId", "wrap", "cancel", "background", "timeoutMs"]) {
-		if (rec[retired] !== undefined) {
+		if (Object.hasOwn(asRecord(params), retired)) {
 			throw new Error(`delegate refused: ${retired} is no longer supported. Children always run in the background and their results arrive as messages; use delegate_stop to wrap up or kill one.`);
 		}
 	}
@@ -422,6 +422,7 @@ export class JobScheduler {
 	}
 
 	hasPendingHooks(): boolean { return this.hooks.size > 0; }
+	async hooksSettled(): Promise<void> { await Promise.all(this.hooks); }
 
 	async shutdown(): Promise<void> {
 		this.closed = true;

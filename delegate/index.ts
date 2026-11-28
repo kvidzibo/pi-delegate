@@ -200,7 +200,11 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		maxOutputBytes: config.maxOutputBytes,
 		send: (payload, silent) => {
 			if (hasUI) pi.sendMessage(payload, silent ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
-			else if (!silent) { outbox.push(payload); wakeHold(); }
+			else {
+				// An interrupted run has no later turn to carry its results; release the hold either way.
+				if (!silent) outbox.push(payload);
+				wakeHold();
+			}
 		},
 	});
 
@@ -543,9 +547,13 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				if (kill) scheduler.cancel(jobId);
 				else scheduler.wrap(jobId);
 				// A kill reports here once the child is gone; a wrap-up reports through the completion message unless the job already ended.
-				const snap = kill ? await scheduler.wait(jobId, { signal }) : scheduler.get(jobId);
+				let snap = kill ? await scheduler.wait(jobId, { signal }) : scheduler.get(jobId);
 				const pending = !shouldConsume(snap);
-				if (!pending) gate.consume(snap.id);
+				if (!pending) {
+					gate.consume(snap.id);
+					// This is the job's only report: include the final completion-hook status.
+					while (snap.completionHook?.status === "running") { await scheduler.hooksSettled(); snap = scheduler.get(jobId); }
+				}
 				updateCard(snap);
 				const text = pending ? statusText(snap) : buildNotifyPayload(snap, config.maxOutputBytes).content;
 				return formatOutput({ text, failed: !pending && snap.failed, kind: snap.kind, model: snap.model,

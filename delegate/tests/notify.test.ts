@@ -231,6 +231,8 @@ test("an idle parent is checked in on a running child, sooner after a wrap-up re
 		activity: [{ mark: "✓", name: "read", args: "a.ts" }], current: { mark: "…", name: "bash", args: "npm test" } });
 	const gate = new NotifyGate({ send: (payload) => sent.push(payload), isLive: () => true, isBusy: () => busy,
 		current: () => current, checkInMs: 300, wrapCheckInMs: 60, holdMs: 2, timers: timers.api });
+	gate.observe({ ...current, status: "queued", startedAt: undefined });
+	assert.deepEqual(timers.delays, [], "queue time is not child runtime");
 	gate.observe(current);
 	gate.observe(current);
 	assert.deepEqual(timers.delays, [300]);

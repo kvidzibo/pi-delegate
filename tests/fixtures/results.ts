@@ -121,7 +121,7 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 			reviewed ??= message;
 			const failed = outcome.exitCode !== 0 || outcome.stopReason === "length" || !outcome.text;
 			const rawText = outcome.text || outcome.stderrTail || outcome.stopReason || "(no output)";
-			const truncated = Buffer.byteLength(rawText) > run.input.maxOutputBytes;
+			const truncated = /\[truncated \d+ bytes\]/.test(truncateOutput(rawText, run.input.maxOutputBytes));
 			assert.equal(run.input.maxOutputBytes, 32768);
 			assert.ok(message.content.startsWith(`delegate ${accepted.details.jobId} ${failed ? "failed" : "done"}`));
 			assert.match(message.content, /\nWorker state only; task correctness was not assessed by delegate\.\n\n/);
@@ -150,7 +150,7 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		runs.at(-1)!.reject(new Error("Runner failed"));
 		assert.match((await resultMessage(rejected.details.jobId)).content, /^delegate \S+ failed[\s\S]*Runner failed/);
 		assert.equal(cards(rejected)[0].data.status, "failed");
-		for (const retired of [{ jobId: rejected.details.jobId }, { background: false }, { timeoutMs: 0 }]) {
+		for (const retired of [{ jobId: rejected.details.jobId }, { background: false }, { timeoutMs: 0 }, { wrap: null }, { cancel: "" }]) {
 			const refused = await call({ kind: "review", task: "Mock result contract", ...retired });
 			assert.equal(refused.details.ok, false); assert.match(refused.content[0].text, /no longer supported/);
 		}
@@ -293,6 +293,16 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		assert.match(continued.entries[1].content, new RegExp(`^delegate ${job.details.jobId} done[\\s\\S]*Complete answer`));
 		assert.equal(await settle([]), undefined, "every result delivered: settle");
 		assert.equal(headless.notices.length, 0);
+
+		// An interrupted run has no later turn: its held settle is released without continuing.
+		const parent = new AbortController();
+		await headless.handlers.get("agent_start")?.({}, { ...headlessCtx, signal: parent.signal });
+		await headless.tools.get("delegate").execute("headless-2", { kind: "review", task: "Mock result contract" }, undefined, undefined, headlessCtx);
+		for (let i = 0; i < 500 && headless.runs.length < 2; i++) await sleep(10);
+		const interrupted = settle([]);
+		await sleep(NOTIFY_HOLD_MS / 2);
+		parent.abort();
+		assert.equal(await Promise.race([interrupted, sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]), undefined);
 	} finally { await headless.handlers.get("session_shutdown")?.(); }
 	return { terminalContracts: true, pendingContracts: true, headlessHold: true, notificationConsumption: true, parentInterrupt: true, wrapPreservation: true, finalizationProgress: true, noModelCalls: true };
 }

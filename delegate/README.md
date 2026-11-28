@@ -116,7 +116,7 @@ The advisor role is not shipped: create it in **Roles** first. It must be enable
 - **Counting:** a round is one assistant response with tool calls; parallel tools and a `codemode` batch count once. Failed tool attempts count. Mixed or incompletely recorded batches count conservatively. All tool-using work counts, not just implementation.
 - **Packet:** recent request/clarification text, tool calls/results, assistant statements and previous checkpoint feedback from the current model-visible session, respecting context edits and compaction. It is capped at 20,000 characters or `maxTaskChars`, whichever is smaller, with labelled omissions, and excludes thinking, images, system prompts and tool-result metadata.
 - **Evidence limits:** the advisor does not discover repositories, read referenced files or collect diffs. Its evidence can be incomplete, particularly after compaction.
-- **Feedback:** the main agent waits for the advisor, then feedback appears in the transcript and main-agent context, capped at 6,000 characters; saved-to-file replies are read by the harness for delivery. It is unverified advice, not authorization, mandatory acknowledgement, a final review or proof the agent acted on it.
+- **Feedback:** the main agent waits for the advisor, then feedback appears in the transcript and main-agent context, capped at 6,000 characters. It is unverified advice, not authorization, mandatory acknowledgement, a final review or proof the agent acted on it.
 - **Failure:** missing, disabled or incompatible roles and advisor failures produce an unavailable message, and normal work continues. Checks wait up to `defaultTimeoutMs` including queue time, then request cancellation. There is no retry.
 - **Lifecycle:** the counter resets when the main agent settles and follows the active session branch across reload/resume. An interrupted check is not replayed. Parent cancellation/shutdown cancels the advisor. Child agents never run checkpoints.
 
@@ -132,7 +132,7 @@ Active checks appear in Jobs; usage is included in Stats.
 } } }
 ```
 
-Responses always reach the parent inline, up to `maxOutputBytes` (32 KiB by default). A longer response without a schema is truncated with a marker and the path of the native session, which retains the full text; a schema role must shorten its JSON instead (see [Failure](#response-schemas)).
+Responses always reach the parent inline, up to `maxOutputBytes` (32 KiB by default). A longer response without a schema is truncated with a marker and the path of the native session, which retains the full text; a schema role must shorten its JSON instead (see [JSON Schema validation](#json-schema-validation)).
 
 ## JSON Schema validation
 
@@ -158,7 +158,7 @@ In **Roles → Response schema**, paste a complete JSON Schema. Syntax and schem
 - **Template:** the schema replaces template instructions while enabled, without deleting the saved template. The model must return one JSON value without fences or prose.
 - **Repairs:** validation runs before truncation/saving. Invalid or oversized output gets precise feedback in the same child session, with tools disabled and calls blocked; a tool call during repair fails the job. Repairs share the original time limit, capacity slot and usage accounting. Cancellation, provider errors and token-limit failures are not retried as format errors.
 - **Result:** the parent independently checks the final response. Only the latest validated JSON is returned, including after a wrap request; earlier attempts remain in the native session.
-- **Failure:** exhausted repairs, missing settlement or JSON above `maxOutputBytes` fail with `response-format` and bounded diagnostics; truncated JSON is never returned as success. Failure diagnostics save as `response.md`. If saving fails, validated JSON stays inline with a separate warning.
+- **Failure:** exhausted repairs, missing settlement or JSON above `maxOutputBytes` fail with `response-format` and bounded diagnostics; truncated JSON is never returned as success.
 - **Snapshot:** schema, retry count and output limit are saved privately at acceptance in `response-format.json` beside the archived prompt.
 
 Validation establishes structure, not truth or task completion. Schemas are trusted user configuration, not a sandbox.

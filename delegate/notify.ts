@@ -102,7 +102,7 @@ export function buildNotifyPayload(snap: JobSnapshot, maxBytes?: number): Notify
 		"Worker state only; task correctness was not assessed by delegate.",
 		"",
 		answer,
-		...(/\n\n\[truncated \d+ bytes\]$/.test(answer) && snap.archive ? ["", `Full session: ${snap.archive.sessionFile}`] : []),
+		...(/\[truncated \d+ bytes\]/.test(answer) && snap.archive ? ["", `Full session: ${snap.archive.sessionFile}`] : []),
 		...(snap.failed || snap.outcome?.limitations.length ? outcomeContent(snap.outcome).map(block => `\n${block.text}`) : []),
 		...completionHookContent(snap.completionHook).map(block => `\n${block.text}`),
 		...(snap.status === "done" && !snap.failed && mayEdit ? ["", REUSE_HINT] : []),
@@ -181,7 +181,8 @@ export class NotifyGate {
 	observe(snap: JobSnapshot): void {
 		if (!snap.background || this.consumed.has(snap.id)) return;
 		if (!shouldConsume(snap)) {
-			if (this.silent.has(snap.id) || !this.isLive()) return;
+			// Check-ins report child runtime: a queued job has none yet.
+			if (snap.status !== "running" || this.silent.has(snap.id) || !this.isLive()) return;
 			const armed = this.checkIns.get(snap.id);
 			// A wrap-up request restarts the clock at the shorter interval.
 			if (!armed || (snap.wrapped === true && !armed.wrapped)) this.armCheckIn(snap.id, snap.wrapped === true);
