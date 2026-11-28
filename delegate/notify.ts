@@ -91,8 +91,8 @@ function notifyDetails(snap: JobSnapshot, status: string): NotifyDetails {
 	return { jobId: snap.id, kind: snap.kind, model: snap.model, status, failed: snap.failed, preview: notifyPreview(snap) };
 }
 
-/** Every marker the child runtime leaves where it cut an answer (policy.ts, answers.ts). */
-const TRUNCATION_MARKER = /\[truncated(?: \d+ bytes)?\]|\[Responses truncated; see archived session\.\]/;
+/** Start of every marker the child runtime leaves where it cut an answer (policy.ts, answers.ts), itself possibly clipped. */
+const TRUNCATION_MARKER = /\[(?:Responses )?truncated/;
 
 /** The complete result. The child runtime caps answers too; custom runners may not. */
 export function buildNotifyPayload(snap: JobSnapshot, maxBytes?: number): NotifyPayload {

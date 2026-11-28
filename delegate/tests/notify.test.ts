@@ -81,6 +81,11 @@ test("the notice carries the whole answer; preview truncates and success display
 	const cut = buildNotifyPayload(snap({ answer: "head\n\n[truncated 9 bytes]", archive: { runId: "r", sessionFile: "/archive/session.jsonl" },
 		completionHook: { status: "succeeded", durationMs: 1, exitCode: 0 } }));
 	assert.match(cut.content, /\[truncated 9 bytes\]\n\nFull session: \/archive\/session\.jsonl\n\nCompletion hook: succeeded/);
+	// Small caps leave shorter or clipped markers; each still names the session.
+	for (const answer of ["cause [truncated]", "[Responses truncated; see archived session.]\nlast", "[Responses truncated; see archiv"]) {
+		assert.match(buildNotifyPayload(snap({ answer, archive: { runId: "r", sessionFile: "/archive/session.jsonl" } })).content, /\n\nFull session: \/archive\/session\.jsonl/);
+	}
+	assert.doesNotMatch(buildNotifyPayload(snap({ archive: { runId: "r", sessionFile: "/archive/session.jsonl" } })).content, /Full session/);
 	assert.equal(notifyPreview({ answer: long }).length <= NOTIFY_PREVIEW_MAX, true);
 });
 
