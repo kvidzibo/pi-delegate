@@ -92,13 +92,13 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	saved.context.expanded = false;
 	saved.update({ ...savedResult, details: { ...savedResult.details, answer: "A report with additional evidence" } }, false);
 	assert.match(saved.render(80), /A report with additional evidence/, "responseFile must not hide other report text");
-	const jsonAnswer = JSON.stringify({ scope: "Reviewed the\nfull diff", findings: [], checks: [{ command: "npm test" }], verdict: "approve" }, null, 2);
+	const jsonAnswer = '{\n  "scope": "Reviewed the\\nfull diff",\n  "findings": [],\n  "checks": [{ "command": "npm test" }],\n  "id": 9007199254740993,\n  "verdict": "**approve**"\n}';
 	saved.update({ ...savedResult, details: { ...savedResult.details, answer: jsonAnswer } }, false);
 	const jsonCard = saved.render(80);
-	for (const line of ["scope: Reviewed the full diff", "findings: none", "checks: 1 item", "verdict: approve"]) assert.ok(jsonCard.includes(line), line);
+	for (const line of ["scope: Reviewed the full diff", "findings: none", "checks: 1 item", "id: 9007199254740993", "verdict: **approve**"]) assert.ok(jsonCard.includes(line), line);
 	assert.doesNotMatch(jsonCard, /[{}"]|more lines/, "JSON results preview as fields");
 	saved.context.expanded = true;
-	assert.ok(saved.render(80).includes('"verdict": "approve"'), "expanded cards keep the exact JSON");
+	assert.ok(saved.render(80).includes('"verdict": "**approve**"'), "expanded cards keep the exact JSON");
 	saved.context.expanded = false;
 	saved.update({ ...savedResult, details: { ...savedResult.details, ok: false, status: "failed", stopReason: "error", answer: "Could not save response" } }, false);
 	assert.match(saved.render(80), /Could not save response/);

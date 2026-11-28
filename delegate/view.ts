@@ -185,8 +185,10 @@ export function renderChildResult(input: RowInput): ChildView {
 			const preview = !state.expanded && savedResponse && answer === `Response saved to: ${savedResponse}`
 				? "Response saved to file" : answer;
 			// Schema roles answer in JSON: preview one line per field instead of raw braces.
-			const fields = state.expanded ? undefined : jsonFields(theme, preview);
-			const rendered = fields?.map(line => truncateToWidth(line, width, "…")) ?? new Markdown(cleanBlock(preview), 0, 0, getMarkdownTheme()).render(width);
+			// Expanded JSON stays literal: Markdown would rewrite its string values.
+			const fields = jsonFields(theme, preview);
+			const rendered = !fields ? new Markdown(cleanBlock(preview), 0, 0, getMarkdownTheme()).render(width)
+				: state.expanded ? wrapTextWithAnsi(cleanBlock(preview), width) : fields.map(line => truncateToWidth(line, width, "…"));
 			while (rendered.length && !rendered[0].trim()) rendered.shift();
 			while (rendered.length && !rendered.at(-1)!.trim()) rendered.pop();
 			const limit = fields ? 6 : 3;
@@ -212,12 +214,14 @@ export function renderChildResult(input: RowInput): ChildView {
 function jsonFields(theme: ThemeFg, text: string): string[] | undefined {
 	if (!text.trimStart().startsWith("{")) return undefined;
 	let value: unknown;
-	try { value = JSON.parse(text); } catch { return undefined; }
+	// Numbers keep their source text: parsing rounds large integers.
+	try { value = (JSON.parse as (text: string, reviver: (key: string, value: unknown, context?: { source?: string }) => unknown) => unknown)(
+		text, (_key, field, context) => typeof field === "number" ? context?.source ?? field : field); } catch { return undefined; }
 	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
 	return Object.entries(value).map(([key, field]) => {
 		const shown = typeof field === "string" ? field.replace(/\s+/g, " ").trim()
 			: Array.isArray(field) ? (field.length ? `${field.length} ${field.length === 1 ? "item" : "items"}` : "none")
-			: field && typeof field === "object" ? JSON.stringify(field) : String(field);
+			: field && typeof field === "object" ? `${Object.keys(field).length} fields` : String(field);
 		return `${theme.fg("muted", `${displayText(key)}:`)} ${displayText(shown)}`;
 	});
 }
