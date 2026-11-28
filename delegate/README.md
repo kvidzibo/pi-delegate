@@ -271,8 +271,8 @@ Extensions may query delegate activity with `pi.events.emit('delegate:query-busy
 
 Compact cards and receipts read `d0001 · implement · ● Running · Luna · high · 1m 23s`: job ID, role, status, model alias, thinking level and runtime (or `queued 12s`). **Ctrl+O** expands the full model, output, recent tools and archive paths.
 
-- **Finished cards** keep the recorded duration and say `needs validation`: the parent must check the result. Finished and cancelled cards are neutral; failures are red. Failed/cancelled rows show the task and last recorded tool.
-- **Previews:** tasks wrap to two lines with an ellipsis; clipped results show the hidden line count. 
+- **Finished cards** keep the recorded duration and say `Finished`: the result reaches the parent by itself, which must still check it. Finished and cancelled cards are neutral; failures are red. Failed/cancelled rows show the task and last recorded tool.
+- **Previews:** tasks wrap to two lines with an ellipsis; clipped results show the hidden line count. A JSON object result previews one line per field, up to six: text as is, lists as an item count. 
 - **Timing:** completed results expose `durationMs` and a readable `Duration` (for example `4m 36s`), matching the archived `metadata.json`. It excludes queue wait and is zero if cancelled before starting; use archived timing when a result is unavailable.
 - **Generation rate:** running cards show an approximate `~tg 42.0/s`; finished headers show the run average. Local models are timed from the first generated token. Hosted models are timed from the start of each reply, which includes network and prompt-processing time, so treat the rate as a lower bound; it stays low during hidden reasoning.
 - **Check reuse:** successful results from jobs accepted with `write`, `edit` or wildcard tools include a separate block with the conditions for reusing a slow check the child reports as passed.

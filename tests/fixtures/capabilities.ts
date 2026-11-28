@@ -130,7 +130,7 @@ export async function capabilitiesProbe(pi: ExtensionAPI, ctx: ExtensionCommandC
 			assert.equal(collected.completionHook.status, "succeeded");
 			assert.equal(collected.ok, false); assert.ok(invalidations > 0);
 			const text = view.render(100).join("\n");
-			assert.match(text, /Completion hook: succeeded/); assert.doesNotMatch(text, /Completion hook: running/);
+			assert.match(text, /Completion hook: succeeded \(exit 0\)\.$/m); assert.doesNotMatch(text, /Completion hook: running/);
 			assert.match(text, /Original worker failure/);
 			const unrelated = { isError: true, details: { ok: false }, content: [{ type: "text", text: "Unrelated tool error." }] };
 			assert.match(tool.renderResult(unrelated, { expanded: false, isPartial: false }, theme, row).render(100).join("\n"), /Unrelated tool error/);
