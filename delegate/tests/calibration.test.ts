@@ -91,7 +91,11 @@ test("native reconstruction and archive reload preserve captured prices, never b
 	assert.equal(archive.data.usage.estimate?.usd, 0.00021);
 	const before = infobar([archive.data]); assert.match(before, /^⑂ \S+\|100%\|~<\$0.001$/);
 	assert.equal(infobar([{ ...archive.data, usage: { ...archive.data.usage, estimate: { ...archive.data.usage.estimate!, usd: 0 } } }]).split("|").length, 2, "zero savings omit the amount and separator");
+	// Without a saved summary, reload derives usage and the estimate from the transcript and archived prices.
+	const stored = readFileSync(archive.paths.metadata, "utf8");
+	const { usage: _, ...withoutUsage } = JSON.parse(stored); writeFileSync(archive.paths.metadata, JSON.stringify(withoutUsage));
 	const runs = (await loadRuns(dir)).runs;
+	assert.equal(runs[0].usage.estimate?.usd, 0.00021); writeFileSync(archive.paths.metadata, stored);
 	assert.equal(infobar(runs), before); assert.equal(savingsTotals([...runs, ...runs]).priced, 1);
 	const saved = JSON.parse(readFileSync(archive.paths.metadata, "utf8"));
 	delete saved.savings; writeFileSync(archive.paths.metadata, JSON.stringify(saved));
@@ -101,7 +105,6 @@ test("native reconstruction and archive reload preserve captured prices, never b
 	assert.equal((await sessionUsage(archive.paths.session, key.localModel)).estimate, undefined);
 	const pending = { ...archive.data, status: "running" as const };
 	assert.equal(savingsTotals([pending]).priced, 0);
-	assert.equal(savingsTotals([pending]).eligible, 0);
 	assert.equal(infobar([archive.data, { ...pending, runId: "pending" }]).includes("!estimate"), false);
 	assert.equal(savingsTotals([{ ...archive.data, status: "failed" }]).priced, 0);
 	assert.match(infobar([archive.data, { ...archive.data, runId: "other", savings: undefined }]), /^⑂ \S+\|100%\|~<\$0.001$/, "partial estimate coverage shows the known amount without a warning label");

@@ -110,6 +110,12 @@ test("failed and cancelled runs retain known usage and mark missing tail incompl
 	const reloaded = await loadRuns(root);
 	assert.equal(totalTokens(reloaded.runs[0].usage), 272);
 	assert.equal(reloaded.runs[0].usage.incomplete, true);
+	// An unfinished record is reconciled with its 120-token transcript, never below the observed lower bound.
+	writeFileSync(run.paths.metadata, JSON.stringify({ ...JSON.parse(readFileSync(run.paths.metadata, "utf8")), status: "running" }));
+	const recovered = await loadRuns(root);
+	assert.deepEqual(recovered.warnings, []);
+	assert.equal(totalTokens(recovered.runs[0].usage), 272);
+	assert.equal(recovered.runs[0].usage.incomplete, true);
 });
 
 test("restart recovery reads the native tail left by a crashed parent without deleting or rewriting anything", async (t) => {
@@ -203,7 +209,7 @@ test("simultaneous processes use globally unique runs and independently append v
 	assert.equal((await loadRuns(root)).runs.length, 9);
 });
 
-test("finished runs archive their average generation rate for stats", async (t) => {
+test("finished runs archive their average generation rate", async (t) => {
 	const { root, run } = setup(t);
 	let now = 1_000;
 	t.mock.method(Date, "now", () => now);

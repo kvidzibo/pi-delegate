@@ -234,19 +234,20 @@ function validRecord(value: unknown, id: string): value is RunRecord {
 		&& Number.isFinite(Date.parse(r.createdAt)) && Number.isFinite(r.durationMs) && r.durationMs >= 0;
 }
 
-export type ArchiveWarning = { message: string; parentSessionId?: string };
+/** An unreadable archive record, attributed to its parent session when the metadata still names one. */
+export type ArchiveWarning = { parentSessionId?: string };
 
 export async function loadRuns(root: string, options: { activeIds?: Set<string> } = {}): Promise<{ runs: RunRecord[]; warnings: ArchiveWarning[] }> {
 	const result: { runs: RunRecord[]; warnings: ArchiveWarning[] } = { runs: [], warnings: [] };
 	let dirs;
 	try { dirs = await readdir(join(root, "runs"), { withFileTypes: true }); }
 	catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") result.warnings.push({ message: `Cannot read delegate archive: ${String(error)}` });
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") result.warnings.push({});
 		return result;
 	}
 	for (const dir of dirs) {
 		if (!UUID.test(dir.name)) continue;
-		let owner: Omit<ArchiveWarning, "message"> = {};
+		let owner: ArchiveWarning = {};
 		try {
 			if (!dir.isDirectory()) throw new Error("Run path is not a real directory");
 			const paths = runPaths(root, dir.name);
@@ -289,7 +290,7 @@ export async function loadRuns(root: string, options: { activeIds?: Set<string> 
 			}
 			if (!active && data.status === "queued") data.usage.incomplete = true;
 			result.runs.push(data);
-		} catch (error) { result.warnings.push({ ...owner, message: `Archive ${dir.name}: ${String(error)}` }); }
+		} catch { result.warnings.push(owner); }
 	}
 	return result;
 }

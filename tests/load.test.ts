@@ -91,7 +91,7 @@ test("all delegate result paths preserve results, headless holds, parent interru
 	});
 });
 
-test("jobs and stats overlays browse full details and handle scope loading safely", async () => {
+test("jobs overlay browses full details and settles on shutdown", async () => {
 	assert.deepEqual((await runPiProbe("delegate-ux-probe")).result, {
 		jobs: true, navigation: true, disposal: true, noModelCalls: true,
 	});
