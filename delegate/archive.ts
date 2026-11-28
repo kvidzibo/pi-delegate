@@ -95,9 +95,9 @@ export function appendLedger(root: string, data: RunRecord): void {
 		if (!stat.isFile() || (process.platform !== "win32" && ((stat.mode & 0o077) !== 0 || stat.uid !== process.getuid?.()))) throw new Error("Delegate ledger must be a private regular file");
 		const last = Buffer.alloc(1);
 		const separator = stat.size > 0 && readSync(fd, last, 0, 1, stat.size - 1) === 1 && last[0] !== 10 ? "\n" : "";
-		// Isolate a torn previous tail so the first rebuild row is not swallowed by it.
+		// Isolate a torn previous tail so the next row is not swallowed by it.
 		const buffer = Buffer.from(`${separator}${JSON.stringify(data)}\n`);
-		if (writeSync(fd, buffer) !== buffer.length) throw new Error("Short delegate ledger write; rebuild from archives");
+		if (writeSync(fd, buffer) !== buffer.length) throw new Error("Short delegate ledger write");
 	} finally { closeSync(fd); }
 }
 
@@ -234,26 +234,27 @@ function validRecord(value: unknown, id: string): value is RunRecord {
 		&& Number.isFinite(Date.parse(r.createdAt)) && Number.isFinite(r.durationMs) && r.durationMs >= 0;
 }
 
-export type ArchiveWarning = { message: string; parentSessionId?: string; createdAt?: string };
+/** An unreadable archive record, attributed to its parent session when the metadata still names one. */
+export type ArchiveWarning = { parentSessionId?: string };
 
-export async function loadRuns(root: string, options: { rebuild?: boolean; activeIds?: Set<string> } = {}): Promise<{ runs: RunRecord[]; warnings: ArchiveWarning[] }> {
+export async function loadRuns(root: string, options: { activeIds?: Set<string> } = {}): Promise<{ runs: RunRecord[]; warnings: ArchiveWarning[] }> {
 	const result: { runs: RunRecord[]; warnings: ArchiveWarning[] } = { runs: [], warnings: [] };
 	let dirs;
 	try { dirs = await readdir(join(root, "runs"), { withFileTypes: true }); }
 	catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") result.warnings.push({ message: `Cannot read delegate archive: ${String(error)}` });
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") result.warnings.push({});
 		return result;
 	}
 	for (const dir of dirs) {
 		if (!UUID.test(dir.name)) continue;
-		let owner: Omit<ArchiveWarning, "message"> = {};
+		let owner: ArchiveWarning = {};
 		try {
 			if (!dir.isDirectory()) throw new Error("Run path is not a real directory");
 			const paths = runPaths(root, dir.name);
 			if (!(await lstat(paths.metadata)).isFile()) throw new Error("Metadata is not a regular file");
 			const data: unknown = JSON.parse(await readFile(paths.metadata, "utf8"));
 			const raw = record(data);
-			owner = { parentSessionId: typeof raw.parentSessionId === "string" ? raw.parentSessionId : undefined, createdAt: typeof raw.createdAt === "string" && Number.isFinite(Date.parse(raw.createdAt)) ? raw.createdAt : undefined };
+			owner = { parentSessionId: typeof raw.parentSessionId === "string" ? raw.parentSessionId : undefined };
 			if (!validRecord(data, dir.name)) throw new Error("Invalid or unsupported run metadata");
 			if (data.capabilities !== undefined) {
 				const capabilities = copyCapabilities(data.capabilities);
@@ -278,20 +279,18 @@ export async function loadRuns(root: string, options: { rebuild?: boolean; activ
 			const active = options.activeIds?.has(data.runId);
 			const previousUsage = validUsage(data.usage) ? data.usage : undefined;
 			if (!previousUsage && active) throw new Error("Invalid usage summary for active run");
-			if (!active && (options.rebuild || data.status === "running" || !previousUsage)) {
+			if (!active && (data.status === "running" || !previousUsage)) {
 				if (!(await lstat(paths.session)).isFile()) throw new Error("Transcript is not a regular file");
 				const usage = await sessionUsage(paths.session, data.requestedModel, data.savings);
 				// Never erase reported partial usage that could not reach a native finalized entry.
 				if (!previousUsage || totalTokens(usage) >= totalTokens(previousUsage)) data.usage = { ...usage, incomplete: usage.incomplete || Boolean(previousUsage?.incomplete) };
 				else data.usage.incomplete = true;
 				if (data.status === "queued" || data.status === "running" || data.recordingError || (data.startedAt && !data.usage.reported)) data.usage.incomplete = true;
-				// Rebuild appends corrected snapshots, never rewrites/deletes historical ledger rows.
 				// Leave metadata alone: another Pi process may still own this run.
-				if (options.rebuild) appendLedger(root, data);
 			}
 			if (!active && data.status === "queued") data.usage.incomplete = true;
 			result.runs.push(data);
-		} catch (error) { result.warnings.push({ ...owner, message: `Archive ${dir.name}: ${String(error)}` }); }
+		} catch { result.warnings.push(owner); }
 	}
 	return result;
 }

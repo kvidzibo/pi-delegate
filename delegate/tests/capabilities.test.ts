@@ -99,7 +99,7 @@ test("card history detaches capability arrays and drops unsupported claims", () 
 	assert.equal(cards.get("bad")!.capabilities, undefined);
 });
 
-test("archives and rebuild retain configured capabilities, not inferred legacy or malformed claims", async (t) => {
+test("archives and reload retain configured capabilities, not inferred legacy or malformed claims", async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "delegate-capabilities-")); t.after(() => rmSync(root, { recursive: true, force: true }));
 	const prompt = "Offline fixture";
 	const caps = describeCapabilities(["read,bash"]);
@@ -110,7 +110,7 @@ test("archives and rebuild retain configured capabilities, not inferred legacy o
 	const expected = describeCapabilities(["read,bash"]);
 	assert.deepEqual(run.data.capabilities, expected); assert.deepEqual(run.data.tools, ["read,bash"]);
 	const before = readFileSync(run.paths.metadata, "utf8");
-	assert.deepEqual((await loadRuns(root, { rebuild: true })).runs[0].capabilities, expected);
+	assert.deepEqual((await loadRuns(root)).runs[0].capabilities, expected);
 	assert.equal(readFileSync(run.paths.metadata, "utf8"), before);
 	assert.deepEqual(JSON.parse(readFileSync(join(root, "usage.jsonl"), "utf8").trim().split("\n").at(-1)!).capabilities, expected);
 	for (const capabilities of [undefined, { ...expected, filesystemSandbox: true }, { ...expected, writeTools: ["write"], omittedTools: 1 }]) {

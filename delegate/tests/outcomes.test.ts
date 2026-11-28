@@ -11,7 +11,6 @@ import { JobCards, CARD_STATE_TYPE } from "../cards.ts";
 import { describeCapabilities } from "../capabilities.ts";
 import { JobScheduler } from "../jobs.ts";
 import { buildNotifyPayload } from "../notify.ts";
-import { statsReport } from "../stats.ts";
 
 const evidence = (): ResponseEvidence => ({ source: "rpc", taskSent: true, agentSettled: true, finalizedMessages: 3,
 	retainedResponses: 2, omittedPhases: 0, unansweredWrap: false, openResponse: false, partialResponseRetained: false });
@@ -92,7 +91,7 @@ test("restored cards retain detached outcome data but never a claimed task asses
 	cards.update("bad", { status: "done", outcome: { ...outcome, taskAssessment: "verified" } }); assert.equal(cards.get("bad")!.outcome, undefined);
 });
 
-test("archive outcomes coexist with capabilities/headroom, survive rebuild, and do not backfill legacy proof", async (t) => {
+test("archive outcomes coexist with capabilities/headroom, survive reload, and do not backfill legacy proof", async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "delegate-outcomes-")); t.after(() => rmSync(root, { recursive: true, force: true }));
 	const prompt = "Owned offline fixture";
 	const capabilities = describeCapabilities(["read", "bash"]);
@@ -106,21 +105,16 @@ test("archive outcomes coexist with capabilities/headroom, survive rebuild, and 
 	assert.deepEqual(run.data.outcome?.evidence, evidence()); assert.equal(run.data.finalization?.headroom?.limited, true);
 	assert.equal(run.data.outcome?.execution, "limited"); assert.equal(run.data.outcome?.taskAssessment, "not-performed");
 	const before = readFileSync(run.paths.metadata, "utf8");
-	const loaded = await loadRuns(root, { rebuild: true }); assert.equal(loaded.warnings.length, 0);
+	const loaded = await loadRuns(root); assert.equal(loaded.warnings.length, 0);
 	assert.deepEqual(loaded.runs[0].outcome, run.data.outcome); assert.deepEqual(loaded.runs[0].capabilities, capabilities);
 	assert.equal(readFileSync(run.paths.metadata, "utf8"), before);
 	const exported = JSON.parse(readFileSync(join(root, "usage.jsonl"), "utf8").trim().split("\n").at(-1)!);
 	assert.deepEqual(exported.outcome, run.data.outcome);
 	for (const outcome of [undefined, { ...run.data.outcome, taskAssessment: "verified" }, { ...run.data.outcome, execution: "finished" }]) {
 		writeFileSync(run.paths.metadata, JSON.stringify({ ...JSON.parse(before), outcome }));
-		const invalid = await loadRuns(root, { rebuild: true });
+		const invalid = await loadRuns(root);
 		assert.equal(invalid.warnings.length, 0); assert.equal(invalid.runs[0].outcome, undefined);
 		assert.equal(invalid.runs[0].status, "failed"); assert.deepEqual(invalid.runs[0].capabilities, capabilities);
 		assert.equal(invalid.runs[0].finalization?.headroom?.limited, true);
 	}
-	const latest = { ...run.data, revision: 4 }, stale = { ...latest, revision: 3, outcome: undefined };
-	const legacy = { ...latest, runId: "00000000-0000-0000-0000-000000000001", status: "done" as const, outcome: undefined };
-	const report = statsReport([stale, latest, legacy], root, "all");
-	assert.match(report, /Runtime outcomes: 1 recorded; 1 missing\/legacy; limited 1; unsettled responses 0/);
-	assert.match(report, /Task correctness is not assessed by delegate/); assert.match(report, /not verified task success/);
 });

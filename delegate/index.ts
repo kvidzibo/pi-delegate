@@ -19,7 +19,6 @@ import { runChild } from "./spawn.ts";
 import { agentPrompt, enqueueDelegate, signedInSpeed } from "./service.ts";
 import { Accounting } from "./accounting.ts";
 import { registerDelegateCommand } from "./command.ts";
-import { showStats } from "./stats-view.ts";
 import { showJobs } from "./jobs-view.ts";
 import { SUMMARY_ENTRY_TYPE, copySummary, summaryLines, summaryWarning } from "./summary.ts";
 import { archiveRoot } from "./archive.ts";
@@ -367,22 +366,6 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		name: "models",
 		description: "Choose role models and reasoning levels",
 		handler: (args, ctx) => modelCommand.command(args, ctx),
-	}, {
-		name: "stats",
-		description: "Recorded child usage (no model calls)",
-		complete: (prefix) => ["session", "today", "all", "rebuild"].filter(value => value.startsWith(prefix)),
-		handler: async (args, ctx) => {
-			const scope = args.trim() || "session";
-			if (scope !== "session" && scope !== "today" && scope !== "all" && scope !== "rebuild") {
-				ctx.ui.notify("Usage: /pi-delegate stats [session|today|all|rebuild]", "warning"); return;
-			}
-			const report = await accounting.report(scope === "rebuild" ? "all" : scope, ctx.sessionManager.getSessionId(), scope === "rebuild");
-			await showStats(ctx, report, {
-				scope: scope === "rebuild" ? "all" : scope,
-				signal: dialogs.signal,
-				load: next => accounting.report(next, ctx.sessionManager.getSessionId()),
-			});
-		},
 	}, {
 		name: "summary",
 		description: "Table of this session's delegate runs (not sent to model)",

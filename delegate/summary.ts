@@ -61,7 +61,7 @@ export function copySummary(value: unknown): SessionSummary | undefined {
 }
 
 export const summaryWarning = (warnings: number): string =>
-	`${warnings} unreadable archive record${warnings === 1 ? "" : "s"}; totals may be incomplete (see /pi-delegate stats)`;
+	`${warnings} unreadable archive record${warnings === 1 ? "" : "s"}; totals may be incomplete`;
 
 const STATUS_COLOR: Record<Status, string> = { done: "success", failed: "error", running: "warning", queued: "muted" };
 const HEADER = ["#", "Job", "Role", "Model", "Reasoning", "Status", "Duration", "Tokens"];

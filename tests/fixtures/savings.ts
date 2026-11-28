@@ -10,7 +10,7 @@ import { fingerprint } from "../../delegate/calibration.ts";
 import { savings, pricing } from "../../delegate/tests/calibration-fixtures.ts";
 
 export async function savingsProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) {
-	const handlers = new Map<string, Function>(), commands = new Map<string, any>(); let tool: any;
+	const handlers = new Map<string, Function>(); let tool: any;
 	const s = savings();
 	s.profile.key.tools = ["read", "grep", "find", "ls", "bash"];
 	s.profile.key.promptHash = fingerprint(loadDelegateConfig({ shippedPath: fileURLToPath(new URL("../../delegate/config.json", import.meta.url)) }).agents.recon.prompt);
@@ -22,7 +22,7 @@ export async function savingsProbe(pi: ExtensionAPI, ctx: ExtensionCommandContex
 		localAlternatives: { [s.profile.key.localModel]: { model: s.profile.key.alternativeModel, thinking: s.profile.key.alternativeThinking } },
 	}));
 	const previous = process.env.PI_DELEGATE_SKIP_USER_CONFIG;
-	const { api, finished } = trackFinished({ ...pi, registerTool: (t: any) => { if (t.name === "delegate") tool = t; }, registerCommand: (name: string, command: any) => commands.set(name, command),
+	const { api, finished } = trackFinished({ ...pi, registerTool: (t: any) => { if (t.name === "delegate") tool = t; }, registerCommand: () => {},
 		registerMessageRenderer: () => {}, sendMessage: () => {}, on: (event: string, handler: Function) => handlers.set(event, handler) });
 	try {
 		process.env.PI_DELEGATE_SKIP_USER_CONFIG = "0";
@@ -33,21 +33,17 @@ export async function savingsProbe(pi: ExtensionAPI, ctx: ExtensionCommandContex
 			child.appendMessage(m); input.onEvent?.({ type: "message_end", message: m }); input.onEvent?.({ type: "agent_settled" });
 			return { text: "answer", exitCode: 0, stderrTail: "", stopReason: "stop" };
 		});
-		const statuses: string[] = [], notices: string[] = []; let lookups = 0;
+		const statuses: string[] = []; let lookups = 0;
 		const testCtx = { ...ctx, hasUI: true, modelRegistry: { find: (provider: string, id: string) => {
 			lookups++; assert.equal(`${provider}/${id}`, s.profile.key.alternativeModel); return { cost: pricing };
-		} }, ui: { ...ctx.ui, setStatus: (_k: string, text: string) => statuses.push(text), notify: (text: string) => notices.push(text), select: async (report: string) => { notices.push(report); return undefined; } } };
+		} }, ui: { ...ctx.ui, setStatus: (_k: string, text: string) => statuses.push(text) } };
 		await handlers.get("session_start")!({}, testCtx);
 		const result = await tool.execute("pricing-probe", { task: "Mock recon", kind: "recon" }, undefined, undefined, testCtx);
 		assert.equal((await finished(result.details.jobId)).ok, true); assert.equal(lookups, 1);
 		assert.match(statuses.at(-1)!, /^⑂ 220\|100%\|~<\$0.001$/);
-		const entriesBefore = ctx.sessionManager.getEntries().length;
-		await commands.get("pi-delegate").handler("stats rebuild", testCtx);
-		assert.ok(notices.at(-1)?.includes("Prompt/output ratios 0.500/0.500"));
-		assert.equal(ctx.sessionManager.getEntries().length, entriesBefore);
 		await handlers.get("session_start")!({}, testCtx); assert.match(statuses.at(-1)!, /^⑂ 220\|100%\|~<\$0.001$/);
 		await handlers.get("session_shutdown")!();
-		return { calibrated: true, snapshot: true, rebuild: true, noModelCalls: true };
+		return { calibrated: true, snapshot: true, noModelCalls: true };
 	} finally {
 		if (previous === undefined) delete process.env.PI_DELEGATE_SKIP_USER_CONFIG; else process.env.PI_DELEGATE_SKIP_USER_CONFIG = previous;
 		rmSync(configPath, { force: true });

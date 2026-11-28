@@ -37,3 +37,4 @@ The MCP server, executable, tools/resources and private operator settings API ar
 - Automatic diff/full-file context preparation and `base`/`head` job arguments are unsupported; supply context in the task.
 - Execution/headroom guard APIs are retired; stale `execution` options are refused. Existing archive metadata remains readable.
 - The savings-profile generation runner and prompt-evaluation tooling are no longer included; existing profiles still work.
+- `/pi-delegate stats`, including its Today/All scopes and `rebuild`, is removed in 0.45.0. Use `/pi-delegate summary` for the session; archives and `usage.jsonl` are still written and never deleted.
