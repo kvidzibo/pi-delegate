@@ -14,7 +14,7 @@ import {
 	knownKind,
 } from "./display.ts";
 import { JobScheduler, parseDelegateCall, parseStopCall, type JobSnapshot } from "./jobs.ts";
-import { NOTIFY_CUSTOM_TYPE, NotifyGate, buildNotifyPayload, statusText, type NotifyDetails, type NotifyPayload } from "./notify.ts";
+import { NOTIFY_CUSTOM_TYPE, NotifyGate, buildNotifyPayload, statusText, type NotifyDetails, type NotifyMode, type NotifyPayload } from "./notify.ts";
 import { runChild } from "./spawn.ts";
 import { agentPrompt, enqueueDelegate, signedInSpeed } from "./service.ts";
 import { Accounting } from "./accounting.ts";
@@ -172,10 +172,23 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 
 	// Without a UI nothing wakes an idle parent, so its run is held open and continued with each message instead.
 	const outbox: NotifyPayload[] = [];
+	// A busy parent takes results at its next completed turn boundary, after that turn's tool calls.
+	const turnInbox: NotifyPayload[] = [];
+	let inTurns = false;
+	const resultEntries = (payloads: NotifyPayload[]) => payloads.map(payload => ({ type: "custom_message" as const, ...payload }));
 	let holding = false;
 	let interrupted = false;
 	let releaseHold: (() => void) | undefined;
 	const wakeHold = (): void => { releaseHold?.(); releaseHold = undefined; };
+	const deliver = (payload: NotifyPayload, mode: NotifyMode): void => {
+		if (mode === "turn") turnInbox.push(payload);
+		else if (hasUI) pi.sendMessage(payload, mode === "silent" ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
+		else {
+			// An interrupted run has no later turn to carry its results, but a later run may be held on this delivery.
+			if (mode === "wake") outbox.push(payload);
+			wakeHold();
+		}
+	};
 	const gate = new NotifyGate({
 		isLive: () => !shuttingDown && (!hasUI || typeof pi.sendMessage === "function"),
 		isBusy: () => {
@@ -186,16 +199,10 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				return false;
 			}
 		},
+		canJoinTurn: () => inTurns,
 		current: (id) => scheduler.list().find(snap => snap.id === id),
 		maxOutputBytes: config.maxOutputBytes,
-		send: (payload, silent) => {
-			if (hasUI) pi.sendMessage(payload, silent ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
-			else {
-				// An interrupted run has no later turn to carry its results, but a later run may be held on this delivery.
-				if (!silent) outbox.push(payload);
-				wakeHold();
-			}
-		},
+		send: deliver,
 	});
 
 	const scheduler = new JobScheduler({
@@ -231,15 +238,33 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	pi.on("agent_start", (_event, ctx) => {
 		detachParentAbort();
 		interrupted = false;
+		inTurns = true;
 		parentSignal = ctx.signal;
 		if (parentSignal?.aborted) onParentAbort();
 		else parentSignal?.addEventListener("abort", onParentAbort, { once: true });
 	});
-	pi.on("agent_settled", () => { detachParentAbort(); checkpoints.settled(); });
+	pi.on("agent_end", () => { inTurns = false; });
+	pi.on("agent_settled", (event) => {
+		inTurns = false;
+		detachParentAbort();
+		checkpoints.settled();
+		// Results no boundary took, as after Esc or an error, are reported as for an idle or interrupted parent.
+		for (const payload of turnInbox.splice(0)) deliver(payload, interrupted || event?.aborted ? "silent" : "wake");
+	});
+	pi.on("turn_end", async (event, ctx) => {
+		const checkpoint = await checkpoints.turnEnd(event, ctx);
+		if (!turnInbox.length || event.outcome !== "completed") return checkpoint;
+		// The run continues even when this turn would have been its last, so the parent reads the results.
+		return { entries: [...(checkpoint?.entries ?? event.entries), ...resultEntries(turnInbox.splice(0))], continue: true };
+	});
 	pi.on("agent_before_settle", async (event, ctx) => {
 		bindUi(ctx);
 		// With a UI, follow-up messages wake the idle parent and the user keeps the prompt.
-		if (hasUI) return;
+		if (hasUI) {
+			if (!turnInbox.length || event.outcome !== "completed") return;
+			return { entries: [...event.entries, ...resultEntries(turnInbox.splice(0))], continue: true };
+		}
+		outbox.unshift(...turnInbox.splice(0));
 		const waiting = (): boolean => !shuttingDown && !interrupted && (gate.hasPending() || scheduler.hasPendingHooks() || scheduler.active().some(snap => snap.background));
 		holding = true;
 		try {
@@ -248,7 +273,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 			holding = false;
 		}
 		if (outbox.length === 0) return;
-		return { entries: [...event.entries, ...outbox.splice(0).map(payload => ({ type: "custom_message" as const, ...payload }))], continue: true };
+		return { entries: [...event.entries, ...resultEntries(outbox.splice(0))], continue: true };
 	});
 
 	const bindUi = (ctx: { ui?: BoardUi; mode?: string; hasUI?: boolean; isIdle?: () => boolean }): void => {
@@ -306,7 +331,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		const events = pi.events;
 		if (events?.on) {
 			busyUnsubscribe = events.on("delegate:query-busy", (payload) => {
-				respondToBusyQuery(payload, shuttingDown || scheduler.active().length > 0 || scheduler.hasPendingHooks() || gate.hasPending());
+				respondToBusyQuery(payload, shuttingDown || scheduler.active().length > 0 || scheduler.hasPendingHooks() || gate.hasPending() || turnInbox.length > 0);
 			});
 		}
 		bindUi(ctx);
@@ -348,7 +373,6 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		const { kind, agent, model } = resolveCheckpointAgent(config);
 		return runAdvisor(ctx, { kind, model, agent, task, origin, timeoutMs: config.defaultTimeoutMs, signal: ctx.signal });
 	});
-	pi.on("turn_end", checkpoints.turnEnd);
 	const dialogs = new AbortController();
 	registerDelegateCommand(pi, [{
 		name: "roles",
@@ -410,6 +434,8 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		mode = undefined;
 		hasUI = false;
 		sessionCtx = undefined;
+		inTurns = false;
+		turnInbox.length = 0;
 		cards.clear();
 		origins.clear();
 	});
@@ -534,14 +560,17 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				// A kill reports here once the child is gone; a wrap-up reports through the completion message unless the job already ended.
 				let snap = kill ? await scheduler.wait(jobId, { signal }) : scheduler.get(jobId);
 				const pending = !isTerminal(snap);
-				if (!pending) {
+				const reported = !pending && gate.wasReported(snap.id);
+				if (!pending && !reported) {
 					gate.consume(snap.id);
 					// This is the job's only report: include the final completion-hook status.
 					await scheduler.hookSettled(jobId);
 					snap = scheduler.get(jobId);
 				}
 				updateCard(snap);
-				const text = pending ? statusText(snap) : buildNotifyPayload(snap, config.maxOutputBytes).content;
+				const text = pending ? statusText(snap)
+					: reported ? `delegate ${snap.id} ${snap.status}: its result was already sent to you as a message.`
+					: buildNotifyPayload(snap, config.maxOutputBytes).content;
 				return formatOutput({ text, failed: !pending && snap.failed, kind: snap.kind, model: snap.model,
 					details: uiDetails(snap, { callType: "collect", operation: kill ? "cancel" : "wrap", answer: pending ? snap.answer : statusText(snap) }) });
 			} catch (error) {

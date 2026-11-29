@@ -223,6 +223,42 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		const survivor = await launch(local), survivorRun = runs.at(-1)!;
 		assert.equal(await handlers.get("agent_before_settle")?.({ entries: [] }, testCtx), undefined);
 
+		// A busy parent takes results at its next completed turn boundary, even a final one, without a follow-up.
+		busy = true;
+		await handlers.get("agent_start")?.({}, { ...testCtx, signal: new AbortController().signal });
+		const finish = async () => {
+			const job = await launch();
+			runs.at(-1)!.resolve(success);
+			for (let i = 0; i < 100 && !cards(job).length; i++) await sleep(10);
+			await sleep(NOTIFY_HOLD_MS * 2);
+			assert.ok(!notices.some(notice => notice.details.jobId === job.details.jobId), "no follow-up for a busy parent");
+			return job;
+		};
+		const joined = (result: any, job: any, kept?: unknown) => {
+			assert.equal(result.continue, true);
+			assert.equal(result.entries.length, kept ? 2 : 1); if (kept) assert.equal(result.entries[0], kept);
+			assert.equal(result.entries.at(-1).type, "custom_message"); assert.equal(result.entries.at(-1).customType, NOTIFY_CUSTOM_TYPE);
+			assert.match(result.entries.at(-1).content, new RegExp(`^delegate ${job.details.jobId} done[\\s\\S]*Complete answer`));
+		};
+		const turnEnd = (outcome: string, entries: unknown[] = []) => handlers.get("turn_end")!({ entries, outcome }, testCtx);
+		const midRun = await finish();
+		assert.equal(await turnEnd("error"), undefined, "only a completed turn takes results");
+		const stopped = await halt({ jobId: midRun.details.jobId });
+		assert.equal(stopped.details.ok, true); assert.match(stopped.content[0].text, /result was already sent to you as a message/);
+		const kept = { type: "custom", customType: "kept" };
+		joined(await turnEnd("completed", [kept]), midRun, kept);
+		assert.equal(await turnEnd("completed"), undefined);
+		const lastTurn = await finish();
+		await handlers.get("agent_end")?.({}, testCtx);
+		joined(await handlers.get("agent_before_settle")!({ entries: [], outcome: "completed" }, testCtx), lastTurn);
+		// A run that ends in an error skips both boundaries: its parent is woken once idle, as before.
+		await handlers.get("agent_start")?.({}, { ...testCtx, signal: new AbortController().signal });
+		const failedRun = await finish();
+		assert.equal(await handlers.get("agent_before_settle")!({ entries: [], outcome: "error" }, testCtx), undefined);
+		await handlers.get("agent_settled")?.({ aborted: false }, testCtx);
+		assert.deepEqual((await resultMessage(failedRun.details.jobId)).options, { deliverAs: "followUp", triggerTurn: true });
+		busy = false;
+
 		// A finished parent run leaves its children running.
 		busy = true;
 		const firstParent = new AbortController();
@@ -240,7 +276,7 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		runs.at(-1)!.resolve(success);
 		for (let i = 0; i < 100 && !cards(completed).length; i++) await sleep(10);
 		await sleep(NOTIFY_HOLD_MS * 2);
-		assert.ok(!notices.some(notice => notice.details.jobId === completed.details.jobId), "hold a completed job's result until the parent is idle");
+		assert.ok(!notices.some(notice => notice.details.jobId === completed.details.jobId), "a busy parent's result waits for its next turn");
 		const started = runs.length, wakeUps = notices.filter(notice => notice.options.triggerTurn).length;
 		const keybindings = new KeybindingsManager({ "app.interrupt": { defaultKeys: "escape" } });
 		const editor = new CustomEditor({ requestRender() {} } as any, {} as any, keybindings as any);

@@ -29,8 +29,12 @@ export type NotifyPayload = {
 	details: NotifyDetails;
 };
 
-/** `silent` results join the context at the next user prompt without waking the parent. */
-export type NotifySend = (payload: NotifyPayload, silent: boolean) => void;
+/**
+ * `wake` resumes an idle parent; `turn` joins a busy parent's run once its current tool calls finish;
+ * `silent` joins the context at the next user prompt without waking the parent.
+ */
+export type NotifyMode = "wake" | "turn" | "silent";
+export type NotifySend = (payload: NotifyPayload, mode: NotifyMode) => void;
 
 export type NotifyTimers = {
 	setTimeout: (fn: () => void, ms: number) => unknown;
@@ -144,6 +148,7 @@ export class NotifyGate {
 	private readonly timers = new Map<string, unknown>();
 	private readonly checkIns = new Map<string, { timer: unknown; wrapped: boolean }>();
 	private readonly silent = new Set<string>();
+	private readonly reported = new Set<string>();
 	private readonly maxOutputBytes?: number;
 	private readonly holdMs: number;
 	private readonly checkInMs: number;
@@ -151,6 +156,7 @@ export class NotifyGate {
 	private readonly send: NotifySend;
 	private readonly isLive: () => boolean;
 	private readonly isBusy: () => boolean;
+	private readonly canJoinTurn: () => boolean;
 	private readonly current: (id: string) => JobSnapshot | undefined;
 	private readonly timersApi: NotifyTimers;
 
@@ -158,6 +164,8 @@ export class NotifyGate {
 		send: NotifySend;
 		isLive: () => boolean;
 		isBusy?: () => boolean;
+		/** A busy parent is mid-run and can take a result after its current tool calls; omit to wait until idle. */
+		canJoinTurn?: () => boolean;
 		/** Latest snapshot for a check-in; omit to disable check-ins. */
 		current?: (id: string) => JobSnapshot | undefined;
 		maxOutputBytes?: number;
@@ -169,6 +177,7 @@ export class NotifyGate {
 		this.send = input.send;
 		this.isLive = input.isLive;
 		this.isBusy = input.isBusy ?? (() => false);
+		this.canJoinTurn = input.canJoinTurn ?? (() => false);
 		this.current = input.current ?? (() => undefined);
 		this.maxOutputBytes = input.maxOutputBytes;
 		this.holdMs = input.holdMs ?? NOTIFY_HOLD_MS;
@@ -210,6 +219,11 @@ export class NotifyGate {
 		this.clearCheckIn(id);
 	}
 
+	/** True once this job's result was sent to the parent's current or next run, not held for a later prompt. */
+	wasReported(id: string): boolean {
+		return this.reported.has(id);
+	}
+
 	/** True while a finished job's result still waits for delivery. */
 	hasPending(): boolean {
 		return this.timers.size > 0;
@@ -223,13 +237,17 @@ export class NotifyGate {
 	private flush(snap: JobSnapshot): void {
 		if (this.consumed.has(snap.id) || this.sent.has(snap.id)) return;
 		if (!this.isLive()) return;
-		const silent = this.silent.has(snap.id);
-		if (!silent && this.busy()) {
-			this.arm(snap);
-			return;
+		let mode: NotifyMode = this.silent.has(snap.id) ? "silent" : "wake";
+		if (mode === "wake" && this.busy()) {
+			if (!this.joinsTurn()) {
+				this.arm(snap);
+				return;
+			}
+			mode = "turn";
 		}
 		this.sent.add(snap.id);
-		this.deliver(buildNotifyPayload(snap, this.maxOutputBytes), silent);
+		if (mode !== "silent") this.reported.add(snap.id);
+		this.deliver(buildNotifyPayload(snap, this.maxOutputBytes), mode);
 	}
 
 	private checkIn(id: string, wrapped: boolean): void {
@@ -242,12 +260,12 @@ export class NotifyGate {
 			return;
 		}
 		this.armCheckIn(id, snap.wrapped === true);
-		this.deliver(buildCheckInPayload(snap), false);
+		this.deliver(buildCheckInPayload(snap), "wake");
 	}
 
-	private deliver(payload: NotifyPayload, silent: boolean): void {
+	private deliver(payload: NotifyPayload, mode: NotifyMode): void {
 		try {
-			this.send(payload, silent);
+			this.send(payload, mode);
 		} catch {
 			/* stale session or sendMessage failure must not break the scheduler */
 		}
@@ -280,6 +298,14 @@ export class NotifyGate {
 	private busy(): boolean {
 		try {
 			return this.isBusy();
+		} catch {
+			return false;
+		}
+	}
+
+	private joinsTurn(): boolean {
+		try {
+			return this.canJoinTurn();
 		} catch {
 			return false;
 		}

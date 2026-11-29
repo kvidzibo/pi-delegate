@@ -152,6 +152,22 @@ test("busy parent defers send until idle", () => {
 	assert.equal(sent.length, 1);
 });
 
+test("a busy parent mid-run takes results at its next turn, check-ins wait until idle", () => {
+	const sent: Array<[string, string]> = [];
+	const timers = fakeTimers();
+	const gate = new NotifyGate({ send: (payload, mode) => sent.push([payload.details.jobId, mode]), isLive: () => true,
+		isBusy: () => true, canJoinTurn: () => true, current: id => snap({ id, status: "running" }), checkInMs: 1000, timers: timers.api });
+	gate.observe(snap());
+	gate.observe(snap({ id: "d0002", status: "running" }));
+	assert.equal(gate.wasReported("d0001"), false);
+	timers.flush();
+	assert.deepEqual(sent, [["d0001", "turn"]]);
+	assert.equal(gate.wasReported("d0001"), true);
+	timers.flush();
+	assert.deepEqual(sent, [["d0001", "turn"]], "the running job's check-in is deferred, not sent");
+	assert.equal(timers.pending, 1);
+});
+
 test("consuming while the parent is busy suppresses the deferred notice", () => {
 	const sent: unknown[] = [];
 	const timers = fakeTimers();
@@ -176,9 +192,9 @@ test("consuming while the parent is busy suppresses the deferred notice", () => 
 });
 
 test("an interrupted parent gets results silently and no check-ins", () => {
-	const sent: Array<[string, boolean]> = [];
+	const sent: Array<[string, string]> = [];
 	const timers = fakeTimers();
-	const gate = new NotifyGate({ send: (payload, silent) => sent.push([payload.details.jobId, silent]), isLive: () => true, isBusy: () => true,
+	const gate = new NotifyGate({ send: (payload, mode) => sent.push([payload.details.jobId, mode]), isLive: () => true, isBusy: () => true, canJoinTurn: () => true,
 		current: () => snap({ status: "running" }), maxOutputBytes: 64, timers: timers.api });
 	gate.observe(snap({ status: "running" }));
 	gate.silence("d0001");
@@ -187,7 +203,8 @@ test("an interrupted parent gets results silently and no check-ins", () => {
 	assert.equal(timers.pending, 0);
 	gate.observe(snap({ status: "failed", failed: true, stopReason: "aborted", answer: "Cancelled" }));
 	timers.flush();
-	assert.deepEqual(sent, [["d0001", true]]);
+	assert.deepEqual(sent, [["d0001", "silent"]]);
+	assert.equal(gate.wasReported("d0001"), false);
 	assert.match(buildNotifyPayload(snap({ answer: "x".repeat(200) }), 64).content, /\[truncated \d+ bytes\]/);
 });
 
