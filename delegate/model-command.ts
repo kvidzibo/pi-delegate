@@ -14,10 +14,10 @@ const KEEP_EDITING = "Do not save", SAVE_ANYWAY = "Save anyway";
 export const ROLE_CHECK_TASK = "Reply with exactly: OK";
 export const ROLE_CHECK_TIMEOUT_MS = 120_000;
 
-/** Same launch settings as the role; a one-line prompt and no response contract or hook. */
+/** Same launch settings and rules as the role; a one-line prompt and no response contract or hook. */
 export function roleCheckAgent(agent: AgentConfig): AgentConfig {
 	return { enabled: true, model: agent.model, thinking: agent.thinking, tools: [...agent.tools], extensions: agent.extensions,
-		...(agent.speed ? { speed: agent.speed } : {}), systemPrompt: "This is a connectivity check. Reply with the single word OK. Do not use tools." };
+		...(agent.speed ? { speed: agent.speed } : {}), ...(agent.rules ? { rules: [...agent.rules] } : {}), systemPrompt: "This is a connectivity check. Reply with the single word OK. Do not use tools." };
 }
 
 /** Whether a save changes how the role's child is launched, so a check can tell something new. */
