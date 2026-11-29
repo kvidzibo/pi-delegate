@@ -184,7 +184,7 @@ export function renderChildResult(input: RowInput): ChildView {
 			const savedResponse = str(d, "responseFile");
 			const preview = !state.expanded && savedResponse && answer === `Response saved to: ${savedResponse}`
 				? "Response saved to file" : answer;
-			// Schema roles answer in JSON: preview one line per field instead of raw braces.
+			// Roles may answer in JSON: preview one line per field instead of raw braces.
 			// Expanded JSON stays literal: Markdown would rewrite its string values.
 			const fields = jsonFields(theme, preview);
 			const rendered = !fields ? new Markdown(cleanBlock(preview), 0, 0, getMarkdownTheme()).render(width)

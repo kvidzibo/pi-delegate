@@ -31,6 +31,15 @@ test("lease identities reject malformed values and reserve fd 3+ for non-stdio f
 	for (const fd of [0, 1, 2, -1, 1.5, NaN]) assert.throws(() => readLeaseIdentity(fd), /descriptor/);
 });
 
+test("a child that exits before the lease handshake reports its stderr", linux, async t => {
+	const f = fixture(t), pending = runMockPiChild(f.input);
+	f.proc.stderr!.write('Error: Model "missing/model" not found.\n');
+	await new Promise(resolve => setImmediate(resolve));
+	f.proc.close(1);
+	assert.match((await pending).text, /before the startup handshake[\s\S]*Model "missing\/model" not found/);
+	assert.equal(f.proc.stdinBytes, "");
+});
+
 test("leased child startup preserves extension policy and requires its correlated acknowledgement", linux, async t => {
 	for (const extensions of [false, true]) {
 		const f = fixture(t), pending = runMockPiChild({ ...f.input,

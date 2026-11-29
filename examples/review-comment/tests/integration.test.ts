@@ -5,13 +5,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compileResponseSchema } from '../../../child-runtime/response-schema.ts';
 import { runCompletionHook } from '../../../delegate/completion-hook.ts';
 
 const script = fileURLToPath(new URL('../review-comment.mjs', import.meta.url));
-const schema = JSON.parse(readFileSync(new URL('../response-schema.json', import.meta.url), 'utf8'));
 
-test('schema-validated completions produce private, pinned clean and incomplete review drafts', async () => {
+test('completions produce private, pinned review drafts and return the re-review decision', async () => {
   const cwd = mkdtempSync('/tmp/review-comment-integration-');
   const git = (...args: string[]) => {
     const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -42,33 +40,33 @@ test('schema-validated completions produce private, pinned clean and incomplete 
     const directory = join(git('rev-parse', '--absolute-git-dir'), 'pi-review-comment');
     const historyPath = join(directory, 'history.json');
     const draftPath = join(directory, 'comment.md');
-    const validate = compileResponseSchema(schema);
+    const issuesPath = join(cwd, 'issues.jsonl');
+    const issue = { severity: 'high', title: 'Fixture regression', evidence: 'Observed in the fixture diff', file: 'fixture.txt', line: 2 };
     const runIds: string[] = [];
     assert.ok(isAbsolute(process.execPath));
     assert.ok(isAbsolute(script));
-    for (const [index, checks] of [[check], []].entries()) {
-      const report = { scope: 'Fixture diff', findings: [], checks, verification_limits: [], verdict: 'ship' };
-      assert.equal(validate(report), true, JSON.stringify(validate.errors));
+    for (const [index, issues] of [[], [issue]].entries()) {
+      if (issues.length) writeFileSync(issuesPath, issues.map(item => `${JSON.stringify(item)}\n`).join(''));
+      const outcome = index === 0 ? 'clean' : 'changes_required';
       const runId = randomUUID();
       runIds.push(runId);
       const result = await runCompletionHook({ command: [process.execPath, script, 'hook'], timeoutMs: 10000 }, {
-        version: 1, event: 'delegate.completed', role: 'review', status: 'done',
+        version: 2, event: 'delegate.completed', role: 'review', status: 'done',
         runId, jobId: `fixture-${index}`, model: 'fixture/reviewer', reasoning: 'high', cwd,
-        durationMs: 1, paths: { task }, recordingError: null,
-        response: { schemaValidated: true, json: report, text: JSON.stringify(report) },
+        durationMs: 1, paths: { task, issues: issuesPath }, recordingError: null,
+        response: { text: 'Reviewed the fixture diff.' },
       }, cwd);
       assert.equal(result.status, 'succeeded', JSON.stringify(result));
+      assert.equal(result.stdout, `Review ${index + 1}: ${outcome} · Findings: ${index === 0 ? '0' : '1 high'}\nRe-review after fixes: ${index === 0 ? 'not required' : 'required'}\nComment draft: ${draftPath}`);
       const history = JSON.parse(readFileSync(historyPath, 'utf8'));
       assert.deepEqual(history.runs.map((run: { input: { id: string } }) => run.input.id), runIds);
-      assert.equal(history.runs.length, index + 1);
       const latest = history.runs.at(-1);
-      assert.equal(latest.input.id, runId);
-      assert.equal(latest.input.outcome, index === 0 ? 'clean' : 'incomplete');
-      assert.deepEqual(latest.response, report);
-      assert.deepEqual(history.runs.map((run: { input: { outcome: string } }) => run.input.outcome),
-        index === 0 ? ['clean'] : ['clean', 'incomplete']);
+      assert.equal(latest.input.outcome, outcome);
+      assert.deepEqual(latest.issues, issues);
+      assert.equal(latest.summary, 'Reviewed the fixture diff.');
       const draft = readFileSync(draftPath, 'utf8');
-      assert.ok(draft.includes(`**Outcome:** ${index === 0 ? 'clean' : 'incomplete'}`));
+      assert.ok(draft.includes(`**Outcome:** ${outcome}`));
+      if (index) assert.ok(draft.includes(`${repository}/blob/${head}/fixture.txt#L2)`));
       assert.ok(draft.includes(`${repository}/compare/${base}...${head}`));
       assert.doesNotMatch(draft, /\/compare\/[^\s)]*(?:HEAD|main|feature)/);
       for (const path of [historyPath, draftPath]) {

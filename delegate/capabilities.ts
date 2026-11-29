@@ -1,6 +1,8 @@
+import { ISSUE_TOOL } from "../child-runtime/issue-protocol.ts";
 import { truncateOutput } from "../child-runtime/policy.ts";
 
-const BUILTINS = new Set(["read", "grep", "find", "ls", "bash", "powershell", "write", "edit"]);
+// Names whose effects are known: Pi built-ins and the delegate's own issue log.
+const BUILTINS = new Set(["read", "grep", "find", "ls", "bash", "powershell", "write", "edit", ISSUE_TOOL]);
 const SHELL = ["bash", "powershell"];
 const WRITE = ["write", "edit"];
 const MAX_TOOLS = 64, MAX_NAME_BYTES = 128;
@@ -15,6 +17,13 @@ export interface CapabilityManifest {
 	writeTools: string[];
 	unknownTools: number;
 	filesystemSandbox: false;
+}
+
+/** Roles → Tools toggle. log_an_issue is opt-in by name: a wildcard neither grants it nor is expanded by it. */
+export function toggleRoleTool(tools: readonly string[], names: readonly string[], id: string, on: boolean): string[] {
+	const expanded = id !== ISSUE_TOOL && tools.includes("*")
+		? names.filter(tool => tool !== ISSUE_TOOL || tools.includes(ISSUE_TOOL)) : tools;
+	return [...expanded.filter(tool => tool !== id), ...(on ? [id] : [])];
 }
 
 export function describeCapabilities(configuredTools: readonly string[]): CapabilityManifest {

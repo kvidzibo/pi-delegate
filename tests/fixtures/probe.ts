@@ -16,12 +16,9 @@ import { sharedCapacityProbe } from "./local.ts";
 import { capabilitiesProbe } from "./capabilities.ts";
 import { rolesProbe } from "./roles.ts";
 import { checkpointsProbe } from "./checkpoints.ts";
-import { runPiChild } from "../../child-runtime/spawn.ts";
-import { buildChildArgs } from "../../delegate/spawn.ts";
-import { runAgentLoop } from "@earendil-works/pi-agent-core";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import responseGuard from "../../child-runtime/response-guard.ts";
-import { RESPONSE_FORMAT_ENV } from "../../child-runtime/response-schema.ts";
+import { buildChildArgs, buildChildEnv } from "../../delegate/spawn.ts";
+import issueLog from "../../child-runtime/issue-log.ts";
+import { ISSUE_LOG_ENV, ISSUE_TOOL } from "../../child-runtime/issue-protocol.ts";
 
 export default function probe(pi: ExtensionAPI) {
 	pi.registerCommand("delegate-reload-probe", {
@@ -68,51 +65,36 @@ export default function probe(pi: ExtensionAPI) {
 		assert.ok(tools[0].promptGuidelines?.some(rule => rule.includes("Roles fix the model")));
 		assert.equal(tools[0].promptGuidelines?.length, 9);
 		assert.ok(!pi.getCommands().some(c => c.name === "delegate-local"));
-		const policyPath = join(getAgentDir(), "response-format.json");
-		writeFileSync(policyPath, JSON.stringify({ schema: { type: "object" }, repairAttempts: 2, maxOutputBytes: 1024 }));
-		let acknowledged = false;
-		const child = await runPiChild({ cwd: ctx.cwd, model: "openai/gpt-4.1", task: "must never be dispatched", hardTimeoutMs: 10000,
-			maxOutputBytes: 1024, promptSourcePath: policyPath, responseFormatPath: policyPath, env: { ...process.env, PI_DELEGATE_CHILD: "1" },
-			buildArgs: promptPath => [...buildChildArgs({ model: "openai/gpt-4.1", thinking: "off", tools: [], promptPath, sessionFile: join(getAgentDir(), "schema-child.jsonl") }), "--offline", "--no-approve"],
-			beforePrompt: async () => { acknowledged = true; throw new Error("Schema helper loaded; stop before any model request."); },
-		});
-		assert.equal(acknowledged, true, child.text);
-		assert.equal(child.evidence?.taskSent, false);
-		assert.match(child.text, /Schema helper loaded/);
-		// Real agent loop, synthetic responses only: unknown tools bypass beforeToolCall.
-		const handlers = new Map<string, Function>();
-		const oldPolicy = process.env[RESPONSE_FORMAT_ENV];
+		// The private child extension must load under the installed Pi and append one line per call.
+		const issuesPath = join(getAgentDir(), "issues.jsonl");
+		const args = buildChildArgs({ model: "openai/gpt-4.1", thinking: "off", tools: ["read", ISSUE_TOOL], issueLog: true, promptPath: "prompt", sessionFile: "session" });
+		assert.equal(args[args.indexOf("--tools") + 1], `read,${ISSUE_TOOL}`);
+		assert.match(args.at(-1)!, /issue-log\.ts$/); assert.equal(args.at(-2), "--extension");
+		assert.equal(buildChildEnv({ [ISSUE_LOG_ENV]: "stale" }, undefined, issuesPath)[ISSUE_LOG_ENV], issuesPath);
+		assert.equal(ISSUE_LOG_ENV in buildChildEnv({ [ISSUE_LOG_ENV]: "inherited" }), false);
+		let issueTool: any;
+		const oldIssues = process.env[ISSUE_LOG_ENV];
 		try {
-			process.env[RESPONSE_FORMAT_ENV] = JSON.stringify({ path: policyPath, nonce: "offline-schema-loop" });
-			responseGuard({ on: (name: string, handler: Function) => handlers.set(name, handler), setActiveTools: () => {} } as any);
+			delete process.env[ISSUE_LOG_ENV];
+			assert.throws(() => issueLog({ registerTool: () => {} } as any), /issue log path/);
+			process.env[ISSUE_LOG_ENV] = issuesPath;
+			issueLog({ registerTool: (tool: unknown) => { issueTool = tool; } } as any);
 		} finally {
-			if (oldPolicy === undefined) delete process.env[RESPONSE_FORMAT_ENV]; else process.env[RESPONSE_FORMAT_ENV] = oldPolicy;
+			if (oldIssues === undefined) delete process.env[ISSUE_LOG_ENV]; else process.env[ISSUE_LOG_ENV] = oldIssues;
 		}
-		handlers.get("message_end")!({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "invalid JSON" }], stopReason: "stop" } });
-		assert.equal(handlers.get("agent_before_settle")!({ entries: [] }, {}).continue, true);
-		for (const reason of ["toolUse", "length"] as const) {
-			let requests = 0, toolStarts = 0;
-			const messages = await runAgentLoop([{ role: "user", content: "repair", timestamp: 0 }], { messages: [], tools: [] },
-				{ model: { provider: "offline", id: "synthetic", api: "openai-completions" }, convertToLlm: (messages: any[]) => messages,
-					beforeToolCall: () => assert.fail("No tool may execute during repair") } as any,
-				async event => {
-					if (event.type === "tool_execution_start") toolStarts++;
-					if (event.type === "message_end") {
-						const replacement = handlers.get("message_end")!(event);
-						if (replacement) Object.assign(event.message, replacement.message); // AgentSession's replacement contract.
-					}
-				}, undefined, () => {
-					requests++;
-					const message: any = { role: "assistant", provider: "offline", model: "synthetic", api: "openai-completions", timestamp: Date.now(),
-						content: requests <= 5 ? [{ type: "toolCall", id: `call-${requests}`, name: "unavailable", arguments: {} }] : [{ type: "text", text: "{}" }],
-						stopReason: requests <= 5 ? reason : "stop", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
-					const stream = createAssistantMessageEventStream();
-					stream.push({ type: "done", reason: message.stopReason, message });
-					return stream;
-				});
-			assert.equal(requests, 1); assert.equal(toolStarts, 0);
-			assert.equal((messages.at(-1) as any).stopReason, reason === "length" ? "length" : "error");
-		}
+		assert.equal(issueTool.name, ISSUE_TOOL);
+		assert.deepEqual(issueTool.parameters.required, ["severity", "title", "evidence"]);
+		assert.deepEqual(Object.keys(issueTool.parameters.properties), ["severity", "title", "evidence", "file", "line"]);
+		assert.deepEqual(issueTool.parameters.properties.severity.enum, ["critical", "high", "medium", "low"]);
+		assert.ok(new RegExp(issueTool.parameters.properties.title.pattern).test("Fifteen words is the longest headline that the issue log will accept from any reviewer"));
+		assert.ok(!new RegExp(issueTool.parameters.properties.title.pattern).test("Sixteen words is one more than the issue log will accept from any reviewer at all"));
+		const first = await issueTool.execute("call-1", { severity: "high", title: "Save loses data", evidence: "Line one\nline two", file: "src/a.ts", line: 7 });
+		const second = await issueTool.execute("call-2", { severity: "low", title: "Typo", evidence: "Seen in output", line: 3 });
+		assert.deepEqual([first.content[0].text, second.content[0].text], ["Logged issue #1.", "Logged issue #2."]);
+		assert.deepEqual(readFileSync(issuesPath, "utf8").trimEnd().split("\n").map(line => JSON.parse(line)), [
+			{ severity: "high", title: "Save loses data", evidence: "Line one\nline two", file: "src/a.ts", line: 7 },
+			{ severity: "low", title: "Typo", evidence: "Seen in output" }, // A line without a file names nothing.
+		]);
 		return { tools: tools.map((tool) => tool.name) };
 	});
 	register("delegate-models-probe", async (ctx) => {

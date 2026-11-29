@@ -44,14 +44,11 @@ Role names match `[a-z][a-z0-9_-]{0,63}`. New roles require nonempty `model` and
 | Field | Default for a new role |
 |---|---|
 | `enabled` | `true`; `false` refuses new jobs |
-| `tools` | All Pi tools (`["*"]`); `[]` disables tools |
+| `tools` | All Pi tools (`["*"]`); `[]` disables tools. Name `log_an_issue` to add the [issue log](#issue-log) |
 | `extensions` | `false`; `true` enables normal Pi extension discovery, including configured MCP support. With `false`, a model whose provider is registered by an extension still loads that one extension (see [Extension providers](#extension-providers)) |
 | `thinking` | `off` |
 | `speed` | `standard`; `fast` or `ultrafast` requests an OpenAI Codex service tier (see [Speed](#speed)) |
 | `responseTemplate` | Empty/omitted: unchanged response instructions |
-| `responseSchema` | Omitted/`null`: no validation; a draft-07 object or boolean enables JSON validation |
-| `responseSchemaEnabled` | Omitted/`true`: a configured schema applies; `false` keeps the schema but runs the role as if it had none |
-| `responseRepairAttempts` | `2`; integer `0`–`2`, additional attempts after the initial response |
 | `completionHook` | Omitted/`null`: disabled; `{ command: [...], timeoutMs: 10000 }` runs after termination |
 
 - Omitted overlay fields inherit the existing role's values. Tool arrays replace rather than extend; shipped roles keep their explicit tool restrictions unless overridden.
@@ -132,36 +129,26 @@ Active checks appear in Jobs; usage is included in the footer and Summary.
 } } }
 ```
 
-Responses always reach the parent inline, up to `maxOutputBytes` (32 KiB by default). A longer response without a schema is truncated with a marker and the path of the native session, which retains the full text; a schema role must shorten its JSON instead (see [JSON Schema validation](#json-schema-validation)).
+Responses always reach the parent inline, up to `maxOutputBytes` (32 KiB by default). A longer response is truncated with a marker and the path of the native session, which retains the full text.
 
-## JSON Schema validation
+## Issue log
 
-In **Roles → Response schema**, paste a complete JSON Schema. Syntax and schema errors keep the text for correction; Esc cancels. Empty text disables validation (`responseSchema: null`). **Response schema enabled** switches a configured schema off without deleting it (`responseSchemaEnabled: false`). **Repair attempts** cycles through 0, 1 and 2. For manual configuration:
+A role whose `tools` name `log_an_issue` gets that tool. It is on for the shipped `review` role; enable it for any other role under **Roles → Tools**. **All tools** (`["*"]`) does not include it.
 
-```json
-{ "agents": { "review": {
-  "responseSchema": {
-    "type": "object",
-    "properties": {
-      "summary": { "type": "string" },
-      "issues": { "type": "array", "items": { "type": "string" } }
-    },
-    "required": ["summary", "issues"],
-    "additionalProperties": false
-  },
-  "responseRepairAttempts": 2
-} } }
-```
+The child calls the tool once per issue, as soon as it has confirmed one:
 
-- **Shipped implement schema:** the `implement` role ships a structured report schema with `responseSchemaEnabled: false`, so it returns the Markdown checklist. Enable it with **Response schema enabled** in Roles or `{ "agents": { "implement": { "responseSchemaEnabled": true } } }`. An overlay that sets its own `responseSchema` without `responseSchemaEnabled` keeps that schema enabled.
-- **Schema support:** requires Pi 1.5.0+. Ajv uses strict draft-07 validation, all errors and standard `ajv-formats` formats, without coercion, defaults or property removal. Self-contained `$ref` references work; unresolved external references, async schemas and unsupported keywords/drafts are rejected. `false` rejects everything; use `null` to disable an inherited schema.
-- **Template:** the schema replaces template instructions while enabled, without deleting the saved template. The model must return one JSON value without fences or prose.
-- **Repairs:** validation runs before truncation. Invalid or oversized output gets precise feedback in the same child session, with tools disabled and calls blocked; a tool call during repair fails the job. Repairs share the original time limit, capacity slot and usage accounting. Cancellation, provider errors and token-limit failures are not retried as format errors.
-- **Result:** the parent independently checks the final response. Only the latest validated JSON is returned, including after a wrap request; earlier attempts remain in the native session.
-- **Failure:** exhausted repairs, missing settlement or JSON above `maxOutputBytes` fail with `response-format` and bounded diagnostics; truncated JSON is never returned as success.
-- **Snapshot:** schema, retry count and output limit are saved privately at acceptance in `response-format.json` beside the archived prompt.
+| Field | Required | Meaning |
+|---|---|---|
+| `severity` | yes | `critical`, `high`, `medium` or `low` |
+| `title` | yes | One-line headline, at most 15 words |
+| `evidence` | yes | What is wrong, the failure scenario and how it was established. No proposed fix |
+| `file` | no | Repository-relative path |
+| `line` | no | First affected line; kept only with `file` |
 
-Validation establishes structure, not truth or task completion. Schemas are trusted user configuration, not a sandbox.
+- **Storage:** each call appends one JSON line to `issues.jsonl` in the run's archive directory. Issues logged before a failure, cancellation or timeout are kept.
+- **Use:** delegate does not read the file. When it exists, the result message names its path, so a parent without a hook can read it. A [completion hook](#completion-hooks) receives the path as `paths.issues` and decides what the issues mean.
+- **Prompt:** the tool only records. Say in the role prompt what counts as an issue and how to rate severity, as the shipped `review` prompt does.
+- **Limits:** nothing forces the child to call the tool, and the child can write to the file through shell tools. Treat the contents as untrusted model output.
 
 ## Completion hooks
 
@@ -182,29 +169,27 @@ The executable path must be absolute. Arguments are literal: no shell, interpola
 
 ### Input
 
-The hook receives one version-1 JSON value followed by a newline on stdin:
+The hook receives one version-2 JSON value followed by a newline on stdin:
 
 | Field | Meaning |
 |---|---|
-| `version`, `event` | `1`, `"delegate.completed"` |
+| `version`, `event` | `2`, `"delegate.completed"` |
 | `runId`, `jobId`, `role` | Durable run UUID, session-local job ID, configured role |
 | `status`, `stopReason`, `exitCode`, `outcome` | Worker disposition, not task correctness; cancelled workers have `failed` / `aborted` |
 | `model`, `requestedModel`, `reasoning` | Observed/result model, configured model and accepted thinking level |
 | `cwd`, `durationMs` | Job directory and archived worker duration, excluding the hook |
 | `parentSessionId`, `toolCallId` | Originating session and invocation |
-| `paths` | Archive `dir`, `metadata`, `session`, `prompt`, `task` |
+| `paths` | Archive `dir`, `metadata`, `session`, `prompt`, `task`, `issues` |
 | `recordingError` | Recording warning or null |
 | `response.text` | Returned response or failure diagnostics; empty when no response exists |
-| `response.schemaValidated` | True only for successful, schema-validated JSON |
-| `response.json` | Parsed JSON, present only when `schemaValidated` is true |
 
-Hooks work without a response schema. A `done` status or validated schema is not a review approval.
+`paths.issues` is the role's [issue log](#issue-log). The file exists only when the child logged at least one issue; read it yourself. A `done` status or an empty issue log is not a review approval.
 
 ### Execution and delivery
 
 - **Asynchronous:** worker capacity is released before the hook starts, and the result message waits for it, so the parent sees the hook's final status with the result.
 - **Status:** `succeeded`, `failed` or `timed_out` appears separately in receipts, cards and archived metadata, and never changes worker status or response text.
-- **Output:** stdout is discarded; the last 4 KiB of stderr is kept in hook metadata. Do not print secrets.
+- **Output:** the first 2 KiB of a succeeded hook's stdout is appended to the result message and card, after `Completion hook: succeeded`: use it to tell the parent what to do next. A failed or timed-out hook's stdout is dropped. The last 4 KiB of stderr is kept in hook metadata. Do not print secrets.
 - **Timeout:** kills the hook process group on POSIX (the direct process on Windows). Scripts should finish their work before exiting, not launch background services.
 - **Shutdown:** shutdown/reload waits for pending hooks, up to their timeout. Cancellation does not undo hook side effects.
 - **Delivery:** at most once per accepted job in the current process, with no retries or replay on reload; rejected jobs run no hook. Crashes can prevent delivery or leave an uncertain external outcome, so this is not a durable queue or exactly-once guarantee. Use `runId` for script-side deduplication.

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { truncateOutput } from "../child-runtime/policy.ts";
 import { aliasForModel, REUSE_HINT, type ThemeFg } from "./display.ts";
 import { completionHookContent } from "./completion-hook.ts";
@@ -104,6 +105,8 @@ export function buildNotifyPayload(snap: JobSnapshot, maxBytes?: number): Notify
 		answer,
 		...(TRUNCATION_MARKER.test(answer) && snap.archive ? ["", `Full session: ${snap.archive.sessionFile}`] : []),
 		...(snap.failed || snap.outcome?.limitations.length ? outcomeContent(snap.outcome).map(block => `\n${block.text}`) : []),
+		// The parent never parses issues, but must learn that some were logged and where; outside the answer's byte budget.
+		...(snap.archive?.issues && existsSync(snap.archive.issues) ? ["", `Logged issues (one JSON object per line): ${snap.archive.issues}`] : []),
 		...completionHookContent(snap.completionHook).map(block => `\n${block.text}`),
 		...(snap.status === "done" && !snap.failed && mayEdit ? ["", REUSE_HINT] : []),
 	];

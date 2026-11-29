@@ -57,18 +57,21 @@ test("startup handshake withholds the task and fails closed without any prompt",
 	assert.equal(failed.proc.stdinBytes, "");
 });
 
-test("a child that exits before the startup handshake reports its stderr", async (t) => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-delegate-early-exit-"));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	const responseFormatPath = join(dir, "response-format.json");
-	writeFileSync(responseFormatPath, JSON.stringify({ schema: { type: "object" }, repairAttempts: 0, maxOutputBytes: 65536 }));
-	const early = start(t, { responseFormatPath });
-	early.proc.stderr!.write('Error: Model "missing/model" not found.\n');
+test("a natively aborted run is never reported as a completed answer", async (t) => {
+	const run = start(t);
+	run.answer("Looks complete");
+	run.emit({ type: "agent_settled", aborted: true });
+	const result = await within(run.pending);
+	assert.equal(result.stopReason, "aborted");
+	assert.equal(isFailedChildResult(result), true);
+	// A child that hangs after such a settlement must still be killed by cancellation.
+	const proc = mockChild(), control = new AbortController();
+	proc.stdin!.removeAllListeners("end"); // Stays alive after its input closes.
+	const pending = runMockPiChild(childInput({ spawnFn: () => proc, signal: control.signal }));
+	proc.stdout!.write(`${JSON.stringify({ type: "agent_settled", aborted: true })}\n`);
 	await new Promise(resolve => setImmediate(resolve));
-	early.proc.close(1);
-	const result = await within(early.pending);
-	assert.match(result.text, /before the startup handshake[\s\S]*Model "missing\/model" not found/);
-	assert.equal(early.proc.stdinBytes, "");
+	control.abort();
+	assert.equal((await within(pending)).stopReason, "aborted"); assert.equal(proc.signals.length, 1);
 });
 
 test("shutdown aborts a pending startup handshake", async (t) => {

@@ -5,9 +5,11 @@ import { fileURLToPath } from "node:url";
 import { runPiChild, type ChildControl, type ChildResult } from "../child-runtime/spawn.ts";
 import type { InheritedLease } from "../child-runtime/lease.ts";
 import { SPEED_ENV, type Speed } from "../child-runtime/speed.ts";
+import { ISSUE_LOG_ENV } from "../child-runtime/issue-protocol.ts";
 import { providerExtension } from "./provider-extension.ts";
 
 const SERVICE_TIER_EXTENSION = fileURLToPath(new URL("../child-runtime/service-tier.ts", import.meta.url));
+const ISSUE_LOG_EXTENSION = fileURLToPath(new URL("../child-runtime/issue-log.ts", import.meta.url));
 
 export interface ChildArgsInput {
 	model: string;
@@ -18,6 +20,8 @@ export interface ChildArgsInput {
 	speed?: Speed;
 	/** Extension that registers the model's provider; needed only when extensions are off. */
 	providerExtension?: string;
+	/** Loads the private extension that registers log_an_issue. */
+	issueLog?: boolean;
 	promptPath: string;
 	sessionFile: string;
 }
@@ -33,7 +37,8 @@ export interface RunChildInput {
 	hardTimeoutMs: number;
 	maxOutputBytes: number;
 	promptSourcePath: string;
-	responseFormatPath?: string;
+	/** Where log_an_issue appends; set only for roles whose tools name it. */
+	issueLogPath?: string;
 	sessionFile: string;
 	signal?: AbortSignal;
 	env?: NodeJS.Dict<string>;
@@ -65,10 +70,11 @@ export function buildChildArgs(input: ChildArgsInput): string[] {
 	);
 	if (input.speed && input.speed !== "standard") args.push("--extension", SERVICE_TIER_EXTENSION);
 	if (!input.extensions && input.providerExtension) args.push("--extension", input.providerExtension);
+	if (input.issueLog) args.push("--extension", ISSUE_LOG_EXTENSION);
 	return args;
 }
 
-export function buildChildEnv(env: NodeJS.Dict<string> | undefined, speed?: Speed): NodeJS.ProcessEnv {
+export function buildChildEnv(env: NodeJS.Dict<string> | undefined, speed?: Speed, issueLogPath?: string): NodeJS.ProcessEnv {
 	const next: NodeJS.ProcessEnv = {
 		...env,
 		PI_DELEGATE_CHILD: "1",
@@ -76,6 +82,8 @@ export function buildChildEnv(env: NodeJS.Dict<string> | undefined, speed?: Spee
 	};
 	delete next[SPEED_ENV];
 	if (speed && speed !== "standard") next[SPEED_ENV] = speed;
+	delete next[ISSUE_LOG_ENV];
+	if (issueLogPath) next[ISSUE_LOG_ENV] = issueLogPath;
 	return next;
 }
 
@@ -132,8 +140,7 @@ export async function runChild(input: RunChildInput): Promise<ChildResult> {
 		hardTimeoutMs: input.hardTimeoutMs,
 		maxOutputBytes: input.maxOutputBytes,
 		promptSourcePath: input.promptSourcePath,
-		responseFormatPath: input.responseFormatPath,
-		env: buildChildEnv(input.env, input.speed),
+		env: buildChildEnv(input.env, input.speed, input.issueLogPath),
 		buildArgs: (promptPath) =>
 			buildChildArgs({
 				model: input.model,
@@ -142,6 +149,7 @@ export async function runChild(input: RunChildInput): Promise<ChildResult> {
 				extensions: input.extensions,
 				speed: input.speed,
 				providerExtension: provider,
+				issueLog: Boolean(input.issueLogPath),
 				promptPath,
 				sessionFile: input.sessionFile,
 			}),

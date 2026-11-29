@@ -3,11 +3,11 @@ import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { toggleRoleTool } from "../capabilities.ts";
 import { test } from "node:test";
 import {
 	assertKind,
 	delegateConfigRevision,
-	effectiveResponseSchema,
 	resolveCheckpointAgent,
 	saveCheckpointSettings,
 	loadDelegateConfig,
@@ -67,7 +67,7 @@ test("resolved model, tools and prompt come from role configuration", () => {
 test("disabled roles reject launches while other roles and explicit re-enabling work", () => {
 	const base = shipped();
 	assert.equal(base.agents.implement.enabled, true);
-	assert.deepEqual(base.agents.review.tools, ["read", "grep", "find", "ls", "bash"]);
+	assert.deepEqual(base.agents.review.tools, ["read", "grep", "find", "ls", "bash", "log_an_issue"]);
 	const disabled = mergeDelegateConfig(base, { agents: { implement: { enabled: false } } }, "overlay.json");
 	assert.throws(() => resolveAgent("implement", disabled), /implement is disabled/);
 	assert.equal(resolveAgent("review", disabled).model, base.agents.review.model);
@@ -112,40 +112,17 @@ test("user overlay overrides one model", () => {
 	const fast = mergeDelegateConfig(output, { agents: { recon: { speed: "fast" } } }, "fast.json");
 	assert.equal(mergeDelegateConfig(fast, { agents: { recon: { model: "hosted/other" } } }, "speed-model.json").agents.recon.speed, "fast");
 	assert.equal(mergeDelegateConfig(fast, { agents: { recon: { speed: "standard" } } }, "standard.json").agents.recon.speed, "standard");
-	const schema = { type: "object", properties: { summary: { type: "string" } }, required: ["summary"], additionalProperties: false };
-	const typed = mergeDelegateConfig(output, { agents: { recon: { responseSchema: schema, responseRepairAttempts: 0 } } }, "schema.json");
-	assert.deepEqual(typed.agents.recon.responseSchema, schema);
-	schema.required.push("mutated");
-	assert.deepEqual((typed.agents.recon.responseSchema as any).required, ["summary"]);
-	assert.deepEqual(mergeDelegateConfig(typed, {}, "inherited.json").agents.recon, typed.agents.recon);
-	assert.equal(mergeDelegateConfig(typed, { agents: { recon: { responseSchema: null } } }, "disabled.json").agents.recon.responseSchema, null);
-	assert.equal(mergeDelegateConfig(typed, { agents: { recon: { responseSchema: false } } }, "false.json").agents.recon.responseSchema, false);
-});
-
-test("response schemas can be switched off without losing them", () => {
-	const base = shipped();
-	const implement = base.agents.implement;
-	assert.equal(implement.responseSchemaEnabled, false);
-	assert.deepEqual((implement.responseSchema as any).required, ["completed", "remaining", "files_changed", "checks", "blockers"]);
-	assert.deepEqual(Object.keys((implement.responseSchema as any).properties.checks.items.properties), ["command", "outcome", "details", "log", "commit"]);
-	assert.equal(effectiveResponseSchema(implement), null);
-	assert.equal("responseSchemaEnabled" in base.agents.recon, false);
-	assert.deepEqual(mergeDelegateConfig(base, { agents: { implement: { thinking: "high" } } }, "inherit.json").agents.implement,
-		{ ...implement, thinking: "high" });
-	const on = mergeDelegateConfig(base, { agents: { implement: { responseSchemaEnabled: true } } }, "on.json").agents.implement;
-	assert.deepEqual(on, { ...implement, responseSchemaEnabled: true });
-	assert.deepEqual(effectiveResponseSchema(on), implement.responseSchema);
-	// A user's own schema must not inherit the shipped disabled flag.
-	const schema = { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] };
-	const own = mergeDelegateConfig(base, { agents: { implement: { responseSchema: schema } } }, "own.json").agents.implement;
-	assert.equal("responseSchemaEnabled" in own, false);
-	assert.deepEqual(effectiveResponseSchema(own), schema);
-	const ownOff = mergeDelegateConfig(base, { agents: { implement: { responseSchema: schema, responseSchemaEnabled: false } } }, "own-off.json").agents.implement;
-	assert.equal(ownOff.responseSchemaEnabled, false);
-	assert.equal(effectiveResponseSchema(ownOff), null);
-	assert.equal(effectiveResponseSchema({ responseSchema: false }), false);
-	assert.equal(effectiveResponseSchema({}), null);
-	assert.throws(() => mergeDelegateConfig(base, { agents: { recon: { responseSchema: { type: "strnig" }, responseSchemaEnabled: false } } }, "bad"), /responseSchema/);
+	const retired = mergeDelegateConfig(output, { agents: { recon: { responseSchema: { type: "strnig" }, responseSchemaEnabled: "yes", responseRepairAttempts: 9 } } }, "retired.json");
+	assert.deepEqual(retired.agents.recon, output.agents.recon, "retired response-schema settings are ignored, not refused");
+	assert.ok(shipped().agents.review.tools.includes("log_an_issue"));
+	assert.deepEqual(Object.entries(shipped().agents).filter(([, agent]) => agent.tools.includes("log_an_issue")).map(([kind]) => kind), ["review"]);
+	// Roles → Tools: the wildcard keeps unlisted extension tools unless an ordinary tool is switched off.
+	const names = ["read", "bash", "log_an_issue"];
+	assert.deepEqual(toggleRoleTool(["*"], names, "log_an_issue", true), ["*", "log_an_issue"]);
+	assert.deepEqual(toggleRoleTool(["*", "log_an_issue"], names, "log_an_issue", false), ["*"]);
+	assert.deepEqual(toggleRoleTool(["*", "log_an_issue"], names, "bash", false), ["read", "log_an_issue"]);
+	assert.deepEqual(toggleRoleTool(["*"], names, "bash", false), ["read"]);
+	assert.deepEqual(toggleRoleTool(["read"], names, "bash", true), ["read", "bash"]);
 });
 
 test("legacy context settings are accepted but ignored in defaults and overlays", () => {
@@ -263,10 +240,7 @@ test("broken shipped invariants refused", () => {
 	}
 	for (const [field, values, expected] of [
 		["responseTemplate", [null, true, 42, [], {}], /responseTemplate.*string/],
-		["responseSchemaEnabled", [null, "false", 0, [], {}], /responseSchemaEnabled.*boolean/],
 		["speed", [null, "priority", "Fast", true, 1, []], /speed \(one of standard\|fast\|ultrafast\)/],
-		["responseSchema", ["{}", 1, [], { type: "strnig" }, { unknownKeyword: true }, { $async: true }, { $ref: "https://example.com/schema" }], /responseSchema/],
-		["responseRepairAttempts", [null, -1, 3, 1.5, "2"], /responseRepairAttempts/],
 	] as const) {
 		for (const value of values) {
 			assert.throws(() => mergeDelegateConfig(config, { agents: { recon: { [field]: value } } }, "bad"), expected);

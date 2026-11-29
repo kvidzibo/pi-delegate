@@ -65,7 +65,7 @@ export function archiveRoot(agentDir: string, env: NodeJS.Dict<string> = process
 export function runPaths(root: string, id: string) {
 	if (!UUID.test(id)) throw new Error("Invalid delegate archive run ID");
 	const dir = join(root, "runs", id);
-	return { dir, session: join(dir, "session.jsonl"), metadata: join(dir, "metadata.json"), prompt: join(dir, "system-prompt.md"), task: join(dir, "task.md") };
+	return { dir, session: join(dir, "session.jsonl"), metadata: join(dir, "metadata.json"), prompt: join(dir, "system-prompt.md"), task: join(dir, "task.md"), issues: join(dir, "issues.jsonl") };
 }
 
 function privateDirectory(path: string): void {

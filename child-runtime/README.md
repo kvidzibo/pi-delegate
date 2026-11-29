@@ -7,16 +7,13 @@ Use [`runPiChild` and its input/result types](spawn.ts) for the runtime contract
 ## Important constraints
 
 - `hardTimeoutMs` is the process-start kill limit; `0` disables it. Cancellation uses an `AbortSignal`. Wrap is advisory steering.
-- Returned text is bounded independently of native session history. Without a schema, a wrap-up reply must not replace the preceding report. Schema-enabled jobs return only the latest validated JSON; earlier attempts stay in the native session. Worker completion and response observations do not establish task correctness.
+- Returned text is bounded independently of native session history. A wrap-up reply must not replace the preceding report. Worker completion and response observations do not establish task correctness.
 - Runtime cleanup must finish before the scheduler releases capacity. UI/observer failures must not change the worker outcome.
 - Both runtime entry points refuse stale `execution` options ([retired](../MIGRATION.md#removed-features-and-legacy-settings)). Read-only finalization/headroom metadata schemas remain for existing archives and custom-runner results; historical guarded metadata still excludes incompatible savings estimates.
 
-## Response validation
+## Issue log
 
-Optional `responseFormatPath` points to a private acceptance-time JSON snapshot (`schema`, `repairAttempts`, `maxOutputBytes`). No schema means no helper, handshake or behavior change.
-
-- The explicitly loaded `response-guard.ts` acknowledges readiness before dispatch, then uses Pi 1.5.0+'s pre-settlement boundary for up to two format-only repairs in the same session. Ajv validates draft-07 JSON without mutations; repair turns disable tools and block calls. Retries share the job's runtime and accounting.
-- Parent-side validation checks complete finalized text independently before truncation or saving. Invalid/oversized output or missing settlement fails with `response-format`; existing cancellation/provider failures keep precedence.
+[`issue-log.ts`](issue-log.ts) is a private child extension that registers `log_an_issue`. The delegate adapter loads it explicitly and sets `PI_DELEGATE_ISSUE_LOG` to the file it appends to; without that variable it refuses to load. See [Issue log](../delegate/README.md#issue-log).
 
 ## Local-worker capacity
 

@@ -42,7 +42,8 @@ export type JobRun = (
 	onControl: (ctl: ChildControl) => void,
 ) => Promise<ChildResult>;
 
-export type ArchiveRef = { runId: string; sessionFile: string };
+/** `issues` is set for roles with log_an_issue; the file exists only once an issue is logged. */
+export type ArchiveRef = { runId: string; sessionFile: string; issues?: string };
 
 export type JobSnapshot = {
 	completionHook?: CompletionHookResult;
