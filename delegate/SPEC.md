@@ -65,7 +65,7 @@ One child per call. No nesting (`PI_DELEGATE_CHILD`).
 
 
 
-Observe the current parent run's `ctx.signal` at `agent_start`, replacing earlier subscriptions and detaching at `agent_settled` or shutdown. A parent interrupt (Esc or RPC abort during the run) cancels all outstanding children, including jobs from earlier turns. Silence every job before cancellation, including held results, so nothing restarts the parent: silenced results are delivered with `deliverAs: "nextTurn"` and get no check-ins. Batch cancellation must not dispatch queued jobs or close the scheduler to later turns. Normal parent completion and menu dismissal do not cancel children.
+Observe the current parent run's `ctx.signal` at `agent_start`, replacing earlier subscriptions and detaching at `agent_settled` or shutdown. A parent interrupt (Esc or RPC abort during the run) cancels all outstanding children, including jobs from earlier turns. Silence every job before cancellation, including held results, so nothing restarts the parent: silenced results never wake the parent and get no check-ins. They join a boundary the unwinding run still commits, a later run the user starts, or otherwise the next prompt (`deliverAs: "nextTurn"`). Batch cancellation must not dispatch queued jobs or close the scheduler to later turns. Normal parent completion and menu dismissal do not cancel children.
 
 `session_shutdown` aborts running jobs and drops the queue. Do not notify for shutdown-induced aborts. Terminal jobs (including queued cancellation and thrown runners) drop runner/control references, retaining only snapshots rather than subprocess closures and uncapped RPC state. Late control callbacks cannot reattach to terminal jobs.
 

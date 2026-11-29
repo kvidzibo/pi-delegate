@@ -213,8 +213,11 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	const wakeHold = (): void => { releaseHold?.(); releaseHold = undefined; };
 	const deliver = (payload: NotifyPayload, mode: NotifyMode): void => {
 		if (mode === "turn") turnInbox.push(payload);
-		// Pi adds next-turn messages sent while a run starts to that run.
-		else if (hasUI || mode === "start") pi.sendMessage(payload, mode === "wake" ? { deliverAs: "followUp", triggerTurn: true } : { deliverAs: "nextTurn" });
+		// Pi adds next-turn messages sent while a run starts to that run, after every before_agent_start handler.
+		else if (mode === "start") {
+			committing = true;
+			pi.sendMessage(payload, { deliverAs: "nextTurn" });
+		} else if (hasUI) pi.sendMessage(payload, mode === "silent" ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
 		else {
 			// An interrupted run has no later turn to carry its results, but a later run may be held on this delivery.
 			if (mode === "wake") outbox.push(payload);
