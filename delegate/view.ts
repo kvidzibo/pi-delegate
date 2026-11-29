@@ -41,6 +41,7 @@ function headerMetadata(d: CardDetails): string {
 
 function receipt(state: RowState): string {
 	const d = state.details;
+	if (d.alreadySent === true) return "result already sent";
 	if (state.isError || d.ok === false || d.status === "failed") {
 		const reason = str(d, "stopReason");
 		return reason === "aborted" ? "cancelled" : `failure collected${reason ? ` · ${displayText(reason).replace(/_/g, " ")}` : ""}`;

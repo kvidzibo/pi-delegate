@@ -275,7 +275,8 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		if (parentSignal?.aborted) onParentAbort();
 		else parentSignal?.addEventListener("abort", onParentAbort, { once: true });
 	});
-	pi.on("agent_end", () => { inTurns = committing = false; });
+	// agent_before_settle still takes results that finish after agent_end.
+	pi.on("agent_end", () => { committing = false; });
 	pi.on("turn_start", () => { committing = false; });
 	pi.on("agent_settled", (event) => {
 		inTurns = false;
@@ -286,13 +287,17 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		// Results no boundary took, as after Esc or an error, are reported as for an idle or interrupted parent.
 		committing = false;
 		const leftovers = turnInbox.splice(0);
-		leftovers.forEach((payload, index) => {
+		const waking = leftovers.filter(payload => !interrupted && !gate.isSilenced(payload.details.jobId));
+		for (const payload of leftovers) {
+			if (waking.includes(payload)) continue;
+			try { deliver(payload, "silent"); } catch { /* stale session */ }
+		}
+		waking.forEach((payload, index) => {
 			// One wake-up carries them all: each waking message would start its own run after settling.
-			if (!interrupted && hasUI && index < leftovers.length - 1) {
-				try { pi.sendMessage(payload, { triggerTurn: false }); } catch { /* stale session */ }
-			} else {
-				try { deliver(payload, interrupted ? "silent" : "wake"); } catch { /* stale session */ }
-			}
+			try {
+				if (hasUI && index < waking.length - 1) pi.sendMessage(payload, { triggerTurn: false });
+				else deliver(payload, "wake");
+			} catch { /* stale session */ }
 		});
 		inRun = false;
 	});
@@ -304,6 +309,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	});
 	pi.on("agent_before_settle", async (event, ctx) => {
 		bindUi(ctx);
+		inTurns = false;
 		// With a UI, follow-up messages wake the idle parent and the user keeps the prompt.
 		if (hasUI) {
 			if (!turnInbox.length || event.outcome !== "completed") return;
@@ -617,9 +623,10 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				}
 				updateCard(snap);
 				const sent = `delegate ${snap.id} ${snap.status}: its result was already sent to you as a message.`;
+				const receipt = reported ? { alreadySent: true } : {};
 				const text = pending ? statusText(snap) : reported ? sent : buildNotifyPayload(snap, config.maxOutputBytes).content;
 				return formatOutput({ text, failed: !pending && snap.failed, kind: snap.kind, model: snap.model,
-					details: uiDetails(reported ? { ...snap, answer: sent } : snap, { callType: "collect", operation: kill ? "cancel" : "wrap", answer: pending ? snap.answer : reported ? sent : statusText(snap) }) });
+					details: uiDetails(reported ? { ...snap, answer: sent } : snap, { callType: "collect", operation: kill ? "cancel" : "wrap", ...receipt, answer: pending ? snap.answer : reported ? sent : statusText(snap) }) });
 			} catch (error) {
 				return errorResult(error instanceof Error ? error.message : String(error));
 			}

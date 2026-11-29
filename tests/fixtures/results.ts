@@ -251,11 +251,12 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		const stopped = await halt({ jobId: midRun.details.jobId });
 		assert.equal(stopped.details.ok, true); assert.match(stopped.content[0].text, /result was already sent to you as a message/);
 		assert.match(stopped.details.answer, /already sent/, "the receipt does not show the answer again");
+		assert.equal(stopped.details.alreadySent, true);
 		const collected = await finish();
 		assert.match((await halt({ jobId: collected.details.jobId })).content[0].text, /Complete answer/, "a queued result is not reported yet");
 		assert.equal(await turnEnd("completed"), undefined, "a stopped job's queued result is withdrawn");
-		const lastTurn = await finish();
 		await handlers.get("agent_end")?.({}, testCtx);
+		const lastTurn = await finish(); // After agent_end the settle boundary still takes it.
 		joined(await handlers.get("agent_before_settle")!({ entries: [], outcome: "completed" }, testCtx), lastTurn);
 		// Results a failed run left are reported at settlement: one message wakes for all of them.
 		await handlers.get("agent_start")?.({}, { ...testCtx, signal: new AbortController().signal });

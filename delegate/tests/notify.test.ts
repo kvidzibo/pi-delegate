@@ -192,14 +192,19 @@ test("consuming while the parent is busy suppresses the deferred notice", () => 
 test("an interrupted parent gets results silently and no check-ins", () => {
 	const sent: Array<[string, string]> = [];
 	const timers = fakeTimers();
-	const gate = new NotifyGate({ send: (payload, mode) => sent.push([payload.details.jobId, mode]), isLive: () => true, isBusy: () => true,
+	let busy = true;
+	const gate = new NotifyGate({ send: (payload, mode) => sent.push([payload.details.jobId, mode]), isLive: () => true, isBusy: () => busy,
 		current: () => snap({ status: "running" }), maxOutputBytes: 64, timers: timers.api });
 	gate.observe(snap({ status: "running" }));
 	gate.silence("d0001");
+	assert.equal(gate.isSilenced("d0001"), true);
 	assert.equal(timers.pending, 0);
 	gate.observe(snap({ status: "running" }));
 	assert.equal(timers.pending, 0);
 	gate.observe(snap({ status: "failed", failed: true, stopReason: "aborted", answer: "Cancelled" }));
+	timers.flush();
+	assert.deepEqual(sent, [], "a run still unwinding or starting would miss a next-turn message");
+	busy = false;
 	timers.flush();
 	assert.deepEqual(sent, [["d0001", "silent"]]);
 	assert.match(buildNotifyPayload(snap({ answer: "x".repeat(200) }), 64).content, /\[truncated \d+ bytes\]/);

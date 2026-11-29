@@ -220,6 +220,11 @@ export class NotifyGate {
 		this.clearCheckIn(id);
 	}
 
+	/** The parent was interrupted while this job was outstanding: its result must not wake the parent. */
+	isSilenced(id: string): boolean {
+		return this.silent.has(id);
+	}
+
 	/** True while a finished job's result still waits for delivery. */
 	hasPending(): boolean {
 		return this.timers.size > 0;
@@ -233,15 +238,15 @@ export class NotifyGate {
 	private flush(snap: JobSnapshot): void {
 		if (this.consumed.has(snap.id) || this.sent.has(snap.id)) return;
 		if (!this.isLive()) return;
-		const silent = this.silent.has(snap.id);
-		let mode: NotifyMode = silent ? "silent" : "wake";
+		let mode: NotifyMode = this.silent.has(snap.id) ? "silent" : "wake";
 		if (this.busy()) {
 			// A run under way, including one the user started after an interrupt, takes it at its next turn.
-			if (this.joinsTurn()) mode = "turn";
-			else if (!silent) {
+			// Otherwise wait: a next-turn message sent while a run starts would miss that run.
+			if (!this.joinsTurn()) {
 				this.arm(snap);
 				return;
 			}
+			mode = "turn";
 		}
 		this.sent.add(snap.id);
 		this.deliver(buildNotifyPayload(snap, this.maxOutputBytes), mode);
