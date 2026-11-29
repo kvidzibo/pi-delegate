@@ -8,6 +8,8 @@ import { test } from "node:test";
 import {
 	assertKind,
 	delegateConfigRevision,
+	delegateConfigWarnings,
+	unsupportedConfigFields,
 	resolveCheckpointAgent,
 	saveCheckpointSettings,
 	loadDelegateConfig,
@@ -58,7 +60,7 @@ test("resolved model, tools and prompt come from role configuration", () => {
 	const resolved = resolveAgent("implement", config);
 	assert.equal(resolved.model, config.agents.implement.model);
 	assert.deepEqual(resolved.agent.tools, config.agents.implement.tools);
-	assert.equal(resolved.agent.prompt, config.agents.implement.prompt);
+	assert.equal(resolved.agent.systemPrompt, config.agents.implement.systemPrompt);
 	assert.equal(resolved.agent.thinking, "medium");
 	assert.equal(resolveAgent("recon", config).model, config.agents.recon.model);
 	assert.equal(resolveAgent("review", config).model, config.agents.review.model);
@@ -142,7 +144,7 @@ test("legacy context settings are accepted but ignored in defaults and overlays"
 test("new overlay agents require a model and prompt", () => {
 	assert.throws(
 		() => mergeDelegateConfig(shipped(), { agents: { scout: { model: "x" } } }, "overlay.json"),
-		/prompt/,
+		/systemPrompt/,
 	);
 	assert.throws(() => resolveAgent("missing", shipped()), /unknown role/);
 	assert.throws(() => resolveAgent("constructor", shipped()), /unknown role/);
@@ -175,8 +177,8 @@ test("model saves preserve overlays, reject stale/invalid config, and keep symli
 		saveDelegatePatch(paths, "recon", current, patch);
 		assert.deepEqual(JSON.parse(readFileSync(userPath, "utf8")), { agents: { recon: patch } });
 		const overlay = { maxConcurrent: 3, note: "keep", agents: {
-			recon: { ...patch, prompt: "Custom recon prompt\nPreserve this text.", responseTemplate: "  Summary:\n{{literal}}\n", saveToFile: true, thinking: "medium", tools: ["read"], context: ["git-diff"], note: "keep role", offline: true }, review: { model: "other/review" },
-			docs: { model: "hosted/docs", prompt: "Write documentation.", context: [{ source: "git-changed-files" }] },
+			recon: { ...patch, systemPrompt: "Custom recon prompt\nPreserve this text.", responseTemplate: "  Summary:\n{{literal}}\n", saveToFile: true, thinking: "medium", tools: ["read"], context: ["git-diff"], note: "keep role", offline: true }, review: { model: "other/review" },
+			docs: { model: "hosted/docs", systemPrompt: "Write documentation.", context: [{ source: "git-changed-files" }] },
 		} };
 		writeFileSync(userPath, JSON.stringify(overlay));
 		const live = loadDelegateConfig(paths).agents.recon;
@@ -211,7 +213,7 @@ test("reasoning saves only thinking and refuses stale reasoning without writing"
 	const dir = mkdtempSync(join(tmpdir(), "pi-delegate-thinking-"));
 	const paths = { shippedPath, userPath: join(dir, "delegate.json") };
 	try {
-		const overlay = { note: "keep", agents: { recon: { model: "hosted/unchanged", thinking: "low", prompt: "Custom prompt", offline: false, tools: ["read"], context: ["git-diff"] } } };
+		const overlay = { note: "keep", agents: { recon: { model: "hosted/unchanged", thinking: "low", systemPrompt: "Custom prompt", offline: false, tools: ["read"], context: ["git-diff"] } } };
 		writeFileSync(paths.userPath, JSON.stringify(overlay));
 		const current = loadDelegateConfig(paths).agents.recon;
 		saveDelegatePatch(paths, "recon", current, { thinking: "xhigh" });
@@ -233,7 +235,7 @@ test("reasoning saves only thinking and refuses stale reasoning without writing"
 test("broken shipped invariants refused", () => {
 	const config = shipped();
 	for (const prompt of [null, "", " \n\t", 42, [], {}]) {
-		assert.throws(() => mergeDelegateConfig(config, { agents: { recon: { prompt } } }, "bad"), /prompt.*non-empty string/);
+		assert.throws(() => mergeDelegateConfig(config, { agents: { recon: { systemPrompt: prompt } } }, "bad"), /systemPrompt.*non-empty string/);
 	}
 	for (const extensions of [null, "true", 1, []]) {
 		assert.throws(() => mergeDelegateConfig(config, { agents: { recon: { extensions } } }, "bad"), /extensions.*boolean/);
@@ -247,8 +249,8 @@ test("broken shipped invariants refused", () => {
 			assert.throws(() => parseDelegateConfig({ ...config, agents: { ...config.agents, recon: { ...config.agents.recon, [field]: value } } }, "bad"), expected);
 		}
 	}
-	const { prompt: _prompt, ...withoutPrompt } = config.agents.recon;
-	assert.throws(() => parseDelegateConfig({ ...config, agents: { ...config.agents, recon: withoutPrompt } }, "bad"), /prompt.*non-empty string/);
+	const { systemPrompt: _prompt, ...withoutPrompt } = config.agents.recon;
+	assert.throws(() => parseDelegateConfig({ ...config, agents: { ...config.agents, recon: withoutPrompt } }, "bad"), /systemPrompt.*non-empty string/);
 	const valid = config as unknown as Record<string, unknown>;
 	assert.throws(
 		() => parseDelegateConfig({ ...valid, maxTaskChars: 0 }, "x"),
@@ -283,7 +285,7 @@ test("checkpoint defaults, field overlays and safe advisor resolution", () => {
 		assert.throws(() => parseDelegateConfig({ ...base, checkpoints }, "bad"), /checkpoints/);
 		assert.throws(() => mergeDelegateConfig(base, { checkpoints }, "bad"), /checkpoints/);
 	}
-	const safe = mergeDelegateConfig(configured, { agents: { goldfish: { model: "hosted/advisor", prompt: "Advise", tools: [], extensions: false } } }, "safe");
+	const safe = mergeDelegateConfig(configured, { agents: { goldfish: { model: "hosted/advisor", systemPrompt: "Advise", tools: [], extensions: false } } }, "safe");
 	assert.deepEqual(resolveCheckpointAgent(safe), resolveAgent("goldfish", safe));
 	for (const patch of [{ enabled: false }, { tools: ["read"] }, { tools: ["*"] }, { extensions: true }]) {
 		const unsafe = mergeDelegateConfig(safe, { agents: { goldfish: patch } }, "unsafe");
@@ -351,7 +353,7 @@ test("completion hooks inherit, disable, snapshot and save for every named role 
 	try {
 		let config = shipped();
 		assert.equal(Object.hasOwn(config.agents.recon, "completionHook"), false);
-		saveDelegatePatch(paths, "writer", undefined, { model: "hosted/writer", prompt: "Write.", tools: [] });
+		saveDelegatePatch(paths, "writer", undefined, { model: "hosted/writer", systemPrompt: "Write.", tools: [] });
 		config = loadDelegateConfig(paths);
 		for (const kind of Object.keys(config.agents)) {
 			const hook = { command: ["/nonexistent hook", "", kind], timeoutMs: 300000 };
@@ -392,10 +394,10 @@ test("a package update conflicts only with saves of the roles it changed", () =>
 		const { agents } = loadDelegateConfig(paths);
 		let revision = delegateConfigRevision(paths);
 		// The session stays open across an update that rewrites one shipped role.
-		defaults.agents.recon.prompt += "\nUpdated.";
+		defaults.agents.recon.systemPrompt += "\nUpdated.";
 		writeFileSync(paths.shippedPath, JSON.stringify(defaults));
 		assert.equal(revision, delegateConfigRevision(paths));
-		const picked = (agent: { prompt: string }) => [agents.review.prompt, agents.oracle.prompt].includes(agent.prompt);
+		const picked = (agent: { systemPrompt: string }) => [agents.review.systemPrompt, agents.oracle.systemPrompt].includes(agent.systemPrompt);
 		revision = saveRolesSpeed(paths, { review: agents.review, oracle: agents.oracle }, "fast", revision, picked);
 		assert.equal(revision, delegateConfigRevision(paths));
 		assert.deepEqual(JSON.parse(readFileSync(paths.userPath, "utf8")).agents, { review: { thinking: "low", speed: "fast" }, oracle: { speed: "fast" } });
@@ -406,5 +408,52 @@ test("a package update conflicts only with saves of the roles it changed", () =>
 		assert.throws(() => saveCheckpointSettings(paths, loadDelegateConfig(paths).checkpoints, { role: "recon" }, revision, agents.recon), /recon changed on disk/);
 		assert.throws(() => saveDelegatePatch(paths, "recon", agents.recon, { thinking: "low" }, revision), /recon changed on disk/);
 		assert.equal(readFileSync(paths.userPath, "utf8"), before);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("rules and parent guidance are added from config; shipped roles keep their guideline unless replaced", () => {
+	const base = shipped();
+	assert.deepEqual([base.childRules, base.parentGuidelines, base.agents.recon.rules], [[], [], undefined]);
+	assert.match(base.agents.recon.parentGuideline ?? "", /^Use delegate kind recon /);
+	const merged = mergeDelegateConfig(base, {
+		childRules: [" Never use sed -i. ", "Never use sed -i."], parentGuidelines: ["Use delegate kind recon first."],
+		agents: { recon: { rules: ["Cite commands."] }, review: { parentGuideline: "" }, scout: { model: "hosted/scout", systemPrompt: "Scout.", parentGuideline: " Use delegate kind scout for maps. " } },
+	}, "overlay.json");
+	assert.deepEqual(merged.childRules, ["Never use sed -i."]);
+	assert.deepEqual(merged.parentGuidelines, ["Use delegate kind recon first."]);
+	assert.deepEqual(merged.agents.recon.rules, ["Cite commands."]);
+	assert.equal(merged.agents.recon.systemPrompt, base.agents.recon.systemPrompt);
+	assert.equal(merged.agents.recon.parentGuideline, base.agents.recon.parentGuideline);
+	assert.equal(merged.agents.review.parentGuideline, "");
+	assert.equal(merged.agents.scout.parentGuideline, "Use delegate kind scout for maps.");
+	assert.equal(mergeDelegateConfig(merged, { agents: { recon: { rules: [] } } }, "overlay.json").agents.recon.rules, undefined);
+	for (const bad of ["rule", [""], [1], {}]) {
+		assert.throws(() => mergeDelegateConfig(base, { childRules: bad }, "bad"), /childRules \(array of non-empty strings\)/);
+		assert.throws(() => mergeDelegateConfig(base, { parentGuidelines: bad }, "bad"), /parentGuidelines \(array of non-empty strings\)/);
+		assert.throws(() => mergeDelegateConfig(base, { agents: { recon: { rules: bad } } }, "bad"), /rules \(array of non-empty strings\)/);
+	}
+	assert.throws(() => mergeDelegateConfig(base, { agents: { recon: { parentGuideline: 1 } } }, "bad"), /parentGuideline \(string\)/);
+});
+
+test("unsupported config fields are reported at every level, and named when the config is invalid", () => {
+	assert.deepEqual(unsupportedConfigFields(JSON.parse(readFileSync(shippedPath, "utf8"))), []);
+	const overlay = {
+		note: "x", checkpoints: { every: 3 }, localAlternatives: { "local/a": { model: "hosted/b", thinking: "low", price: 1 } },
+		agents: { recon: { prompt: "Old field.", thinking: "low" } },
+	};
+	assert.deepEqual(unsupportedConfigFields(overlay), ["note", "checkpoints.every", "agents.recon.prompt", "localAlternatives.local/a.price"]);
+	const dir = mkdtempSync(join(tmpdir(), "pi-delegate-unsupported-"));
+	const paths = { shippedPath, userPath: join(dir, "delegate.json") };
+	try {
+		assert.deepEqual(delegateConfigWarnings(paths), []);
+		writeFileSync(paths.userPath, JSON.stringify({ agents: { recon: { prompt: "Old field.", thinking: "low" } } }));
+		// The unsupported field is ignored: the role keeps the shipped system prompt.
+		assert.equal(loadDelegateConfig(paths).agents.recon.systemPrompt, shipped().agents.recon.systemPrompt);
+		assert.deepEqual(delegateConfigWarnings(paths), [
+			`Delegate config ${paths.userPath}: Unsupported field ignored: agents.recon.prompt. The config format may have changed; recheck the pi-delegate README.`,
+		]);
+		writeFileSync(paths.userPath, JSON.stringify({ agents: { scout: { model: "hosted/scout", prompt: "Old field." } } }));
+		assert.throws(() => loadDelegateConfig(paths), /systemPrompt \(non-empty string\)\)\. Unsupported field ignored: agents\.scout\.prompt\. The config format may have changed/);
+		assert.throws(() => mergeDelegateConfig(shipped(), { maxQueued: 0 }, "bad"), /maxQueued \(integer >= 1\)\)$/);
 	} finally { rmSync(dir, { recursive: true, force: true }); }
 });

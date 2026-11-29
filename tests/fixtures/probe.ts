@@ -115,10 +115,10 @@ export default function probe(pi: ExtensionAPI) {
 			"picker-no-auth": { baseUrl: "https://unused.invalid/v1", api: "openai-completions", models: [{ id: "hidden" }] },
 		} }));
 		const userPath = join(getAgentDir(), "delegate.json");
-		const overlay = { maxOutputBytes: 12345, note: "preserve", agents: {
-			recon: { model: oldModel, thinking: "medium", tools: ["read", "bash"] },
+		const overlay = { maxOutputBytes: 12345, note: "preserve", childRules: ["Global child rule."], parentGuidelines: ["Use delegate kind writer sparingly."], agents: {
+			recon: { model: oldModel, thinking: "medium", tools: ["read", "bash"], rules: ["Recon rule."] },
 			implement: { model: "picker-extra/other" },
-			writer: { model: "picker-extra/other", prompt: "Write documents." },
+			writer: { model: "picker-extra/other", systemPrompt: "Write documents.", parentGuideline: "Use delegate kind writer for documents." },
 		} };
 		writeFileSync(userPath, JSON.stringify(overlay));
 		const original = readFileSync(userPath, "utf8");
@@ -228,6 +228,12 @@ export default function probe(pi: ExtensionAPI) {
 			const running = await call({ kind: "recon", task: "hold" });
 			const queued = await call({ kind: "recon", task: "queued" });
 			assert.equal(queued.details.status, "queued");
+			// Configured rules reach the child's system prompt and the parent's guidelines; unsupported fields warn.
+			assert.ok(readFileSync(launches[0].promptSourcePath, "utf8").endsWith("\n\n<rules>\n- Global child rule.\n- Recon rule.\n</rules>"));
+			assert.deepEqual(tool.promptGuidelines.slice(-1), ["Use delegate kind writer sparingly."]);
+			assert.ok(tool.promptGuidelines.includes("Use delegate kind writer for documents."));
+			assert.deepEqual(notices.filter(text => text.includes("Unsupported")), [
+				`Delegate config ${userPath}: Unsupported field ignored: note. The config format may have changed; recheck the pi-delegate README.`]);
 			let unchangedRoles = 0, unchangedReasoning = 0;
 			await commands.get("pi-delegate").handler("models", { ...testCtx, ui: { ...testCtx.ui,
 				select: async (title: string, options: string[]) => {

@@ -12,11 +12,13 @@ import { isLocalModel } from "./tg.ts";
 import { parseCompletionHook } from "./config.ts";
 import { runCompletionHook, type CompletionHookResult } from "./completion-hook.ts";
 
-/** Empty templates preserve the exact existing system prompt. */
-export function agentPrompt(agent: Pick<AgentConfig, "prompt" | "responseTemplate">): string {
+/** The child's full system prompt: the role's system prompt, then global and role rules, then the response template. Empty parts add nothing. */
+export function agentPrompt(agent: Pick<AgentConfig, "systemPrompt" | "rules" | "responseTemplate">, childRules: string[] = []): string {
+	const rules = [...new Set([...childRules, ...agent.rules ?? []])];
+	const prompt = rules.length ? `${agent.systemPrompt.trimEnd()}\n\n<rules>\n${rules.map(rule => `- ${rule}`).join("\n")}\n</rules>` : agent.systemPrompt;
 	return agent.responseTemplate?.trim()
-		? `${agent.prompt}\n\n## Response format\nFollow this template for your final response. Treat placeholders as guidance, not facts; do not invent findings, resolutions or commit hashes.\n\n${agent.responseTemplate}`
-		: agent.prompt;
+		? `${prompt}\n\n## Response format\nFollow this template for your final response. Treat placeholders as guidance, not facts; do not invent findings, resolutions or commit hashes.\n\n${agent.responseTemplate}`
+		: prompt;
 }
 
 type AuthRegistry<M> = { find(provider: string, id: string): M | undefined; isUsingOAuth(model: M): boolean };
@@ -37,7 +39,7 @@ export function enqueueDelegate(input: {
 	agent: AgentConfig;
 	task: string;
 	background: boolean;
-	config: Pick<DelegateConfig, "hardTimeoutMs" | "maxOutputBytes">;
+	config: Pick<DelegateConfig, "hardTimeoutMs" | "maxOutputBytes"> & Partial<Pick<DelegateConfig, "childRules">>;
 	signal?: AbortSignal;
 	env?: NodeJS.Dict<string>;
 	childRunner?: typeof runChild;
@@ -51,7 +53,7 @@ export function enqueueDelegate(input: {
 	const capabilities = describeCapabilities(tools);
 	const local = isLocalModel(input.identity.requestedModel);
 	const speed = activeSpeed(input.identity.requestedModel, agent.speed);
-	const archive = input.accounting.create({ ...input.identity, tools, capabilities, ...(speed ? { speed } : {}) }, input.task, agentPrompt(agent));
+	const archive = input.accounting.create({ ...input.identity, tools, capabilities, ...(speed ? { speed } : {}) }, input.task, agentPrompt(agent, config.childRules));
 	let responseText: string | undefined;
 	try {
 		if (hook) writeFileSync(join(archive.paths.dir, "completion-hook-config.json"), JSON.stringify(hook), { mode: 0o600, flag: "wx" });

@@ -39,7 +39,12 @@ export function parseCompletionHook(value: unknown): CompletionHookConfig | null
 export interface AgentConfig {
 	enabled?: boolean;
 	model: string;
-	prompt: string;
+	/** The child's system prompt. */
+	systemPrompt: string;
+	/** Extra rules for this role's children, added after the system prompt. */
+	rules?: string[];
+	/** Tells the parent when to use this role. Blank: none. */
+	parentGuideline?: string;
 	completionHook?: CompletionHookConfig | null;
 	responseTemplate?: string;
 	extensions: boolean;
@@ -67,6 +72,43 @@ export interface DelegateConfig {
 	agents: Record<Kind, AgentConfig>;
 	localAlternatives: Record<string, Alternative>;
 	calibrationProfiles: string[];
+	/** Extra rules for every child, added after the system prompt and before the role's rules. */
+	childRules: string[];
+	/** Extra parent guidance, added after the built-in delegate guidelines. */
+	parentGuidelines: string[];
+}
+
+const CONFIG_FIELDS = ["checkpoints", "maxTaskChars", "maxConcurrent", "maxLocalConcurrent", "maxQueued", "defaultTimeoutMs", "hardTimeoutMs",
+	"maxOutputBytes", "agents", "localAlternatives", "calibrationProfiles", "childRules", "parentGuidelines"];
+const CHECKPOINT_FIELDS = ["enabled", "role", "interval"];
+const AGENT_FIELDS = ["enabled", "model", "systemPrompt", "rules", "parentGuideline", "completionHook", "responseTemplate", "extensions", "tools", "thinking", "speed"];
+const ALTERNATIVE_FIELDS = ["model", "thinking"];
+
+/** Paths of fields this version does not read, such as ones renamed or removed by an update. */
+export function unsupportedConfigFields(value: unknown): string[] {
+	const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+	const extra = (v: unknown, allowed: string[], prefix: string) =>
+		isObject(v) ? Object.keys(v).filter(key => !allowed.includes(key)).map(key => `${prefix}${key}`) : [];
+	if (!isObject(value)) return [];
+	const fields = [...extra(value, CONFIG_FIELDS, ""), ...extra(value.checkpoints, CHECKPOINT_FIELDS, "checkpoints.")];
+	for (const [kind, agent] of Object.entries(isObject(value.agents) ? value.agents : {})) fields.push(...extra(agent, AGENT_FIELDS, `agents.${kind}.`));
+	for (const [model, entry] of Object.entries(isObject(value.localAlternatives) ? value.localAlternatives : {})) {
+		fields.push(...extra(entry, ALTERNATIVE_FIELDS, `localAlternatives.${model}.`));
+	}
+	return fields;
+}
+
+function unsupportedFieldsNote(fields: string[]): string {
+	return `Unsupported ${fields.length === 1 ? "field" : "fields"} ignored: ${fields.join(", ")}. The config format may have changed; recheck the pi-delegate README.`;
+}
+
+/** Non-fatal problems in the user config, for display at session start. */
+export function delegateConfigWarnings(paths: ConfigPaths): string[] {
+	let fields: string[];
+	// A file that vanished or broke since loading is reported by the next load, not here.
+	try { fields = paths.userPath ? unsupportedConfigFields(JSON.parse(readFileSync(paths.userPath, "utf8"))) : []; }
+	catch { return []; }
+	return fields.length ? [`Delegate config ${paths.userPath}: ${unsupportedFieldsNote(fields)}`] : [];
 }
 
 export function assertKind(value: unknown): Kind {
@@ -127,6 +169,14 @@ function parseTools(value: unknown, label: string): string[] {
 	return tools;
 }
 
+/** A list of nonblank strings, trimmed, without repeats. */
+function parseLines(value: unknown, label: string): string[] {
+	if (!Array.isArray(value) || !value.every(item => typeof item === "string" && item.trim())) {
+		throw new Error(`${label} (array of non-empty strings)`);
+	}
+	return [...new Set(value.map(item => (item as string).trim()))];
+}
+
 function parseAgent(value: unknown, label: string): AgentConfig {
 	if (!value || typeof value !== "object" || Array.isArray(value)) {
 		throw new Error(`${label} (object)`);
@@ -136,7 +186,12 @@ function parseAgent(value: unknown, label: string): AgentConfig {
 	if (typeof parsed.model !== "string" || parsed.model.trim().length === 0) {
 		errors.push("model (non-empty string)");
 	}
-	if (typeof parsed.prompt !== "string" || !parsed.prompt.trim()) errors.push("prompt (non-empty string)");
+	if (typeof parsed.systemPrompt !== "string" || !parsed.systemPrompt.trim()) errors.push("systemPrompt (non-empty string)");
+	let rules: string[] | undefined;
+	try {
+		if (parsed.rules !== undefined) rules = parseLines(parsed.rules, "rules");
+	} catch (error) { errors.push(error instanceof Error ? error.message : "rules"); }
+	if (parsed.parentGuideline !== undefined && typeof parsed.parentGuideline !== "string") errors.push("parentGuideline (string)");
 	let completionHook: CompletionHookConfig | null | undefined;
 	try {
 		if (parsed.completionHook !== undefined) completionHook = parseCompletionHook(parsed.completionHook);
@@ -158,7 +213,9 @@ function parseAgent(value: unknown, label: string): AgentConfig {
 	return {
 		enabled: parsed.enabled === undefined ? true : parsed.enabled as boolean,
 		model,
-		prompt: parsed.prompt as string,
+		systemPrompt: parsed.systemPrompt as string,
+		...(rules?.length ? { rules } : {}),
+		...(parsed.parentGuideline !== undefined ? { parentGuideline: (parsed.parentGuideline as string).trim() } : {}),
 		...(completionHook !== undefined ? { completionHook } : {}),
 		...(parsed.responseTemplate !== undefined ? { responseTemplate: parsed.responseTemplate as string } : {}),
 		extensions: parsed.extensions === true,
@@ -231,6 +288,12 @@ export function parseDelegateConfig(value: unknown, path: string): DelegateConfi
 	if (!Array.isArray(profiles) || profiles.length > 100 || !profiles.every(p => typeof p === "string" && isAbsolute(p))) {
 		errors.push("calibrationProfiles (up to 100 absolute file paths)");
 	}
+	const lines = { childRules: [] as string[], parentGuidelines: [] as string[] };
+	for (const key of ["childRules", "parentGuidelines"] as const) {
+		try {
+			if (parsed[key] !== undefined) lines[key] = parseLines(parsed[key], key);
+		} catch (error) { errors.push(error instanceof Error ? error.message : key); }
+	}
 	const agents: Record<Kind, AgentConfig> = {};
 	if (parsed.agents && typeof parsed.agents === "object" && !Array.isArray(parsed.agents)) {
 		for (const [kind, value] of Object.entries(parsed.agents)) {
@@ -257,6 +320,7 @@ export function parseDelegateConfig(value: unknown, path: string): DelegateConfi
 		agents,
 		localAlternatives: alternatives,
 		calibrationProfiles: [...profiles],
+		...lines,
 	};
 }
 
@@ -270,7 +334,9 @@ function mergeAgent(base: AgentConfig | undefined, extra: unknown, label: string
 	const next: Record<string, unknown> = {
 		enabled: base.enabled,
 		model: base.model,
-		prompt: base.prompt,
+		systemPrompt: base.systemPrompt,
+		rules: base.rules,
+		parentGuideline: base.parentGuideline,
 		completionHook: base.completionHook,
 		responseTemplate: base.responseTemplate,
 		extensions: base.extensions,
@@ -280,7 +346,9 @@ function mergeAgent(base: AgentConfig | undefined, extra: unknown, label: string
 	};
 	if (parsed.enabled !== undefined) next.enabled = parsed.enabled;
 	if (parsed.model !== undefined) next.model = parsed.model;
-	if (parsed.prompt !== undefined) next.prompt = parsed.prompt;
+	if (parsed.systemPrompt !== undefined) next.systemPrompt = parsed.systemPrompt;
+	if (parsed.rules !== undefined) next.rules = parsed.rules;
+	if (parsed.parentGuideline !== undefined) next.parentGuideline = parsed.parentGuideline;
 	if (parsed.completionHook !== undefined) next.completionHook = parsed.completionHook;
 	if (parsed.responseTemplate !== undefined) next.responseTemplate = parsed.responseTemplate;
 	if (parsed.extensions !== undefined) next.extensions = parsed.extensions;
@@ -294,7 +362,17 @@ export function mergeDelegateConfig(base: DelegateConfig, overlay: unknown, path
 	if (!overlay || typeof overlay !== "object" || Array.isArray(overlay)) {
 		throw new Error(`Invalid delegate config: ${path}`);
 	}
-	const extra = overlay as Record<string, unknown>;
+	try {
+		return mergeOverlay(base, overlay as Record<string, unknown>, path);
+	} catch (error) {
+		// A renamed field usually shows up as a missing one, so name the fields this version ignored.
+		const fields = unsupportedConfigFields(overlay);
+		if (!fields.length || !(error instanceof Error)) throw error;
+		throw new Error(`${error.message}. ${unsupportedFieldsNote(fields)}`);
+	}
+}
+
+function mergeOverlay(base: DelegateConfig, extra: Record<string, unknown>, path: string): DelegateConfig {
 	const merged: Record<string, unknown> = {
 		checkpoints: parseCheckpoints(extra.checkpoints, base.checkpoints),
 		maxTaskChars: extra.maxTaskChars ?? base.maxTaskChars,
@@ -307,6 +385,8 @@ export function mergeDelegateConfig(base: DelegateConfig, overlay: unknown, path
 		agents: { ...base.agents },
 		localAlternatives: extra.localAlternatives ?? base.localAlternatives,
 		calibrationProfiles: extra.calibrationProfiles ?? base.calibrationProfiles,
+		childRules: extra.childRules ?? base.childRules,
+		parentGuidelines: extra.parentGuidelines ?? base.parentGuidelines,
 	};
 	if (extra.agents !== undefined) {
 		if (!extra.agents || typeof extra.agents !== "object" || Array.isArray(extra.agents)) {
@@ -376,7 +456,7 @@ export function saveDelegatePatch(paths: ConfigPaths, kind: Kind, current: Agent
 		const { overlay, config } = state;
 		const saved = Object.hasOwn(config.agents, kind) ? config.agents[kind] : undefined;
 		if (!isDeepStrictEqual(saved, current)) throw settingsConflict(kind);
-		if (!current && (!patch.model || !patch.prompt?.trim())) throw new Error("New roles require an explicit model and nonblank prompt.");
+		if (!current && (!patch.model || !patch.systemPrompt?.trim())) throw new Error("New roles require an explicit model and nonblank system prompt.");
 		return { ...overlay, agents: { ...overlay.agents, [kind]: {
 			...(current ? overlay.agents?.[kind] : { enabled: true, tools: [], extensions: false, thinking: "off" }), ...patch,
 		} } };

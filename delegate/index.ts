@@ -7,7 +7,7 @@ import { Type, type TSchema } from "typebox";
 import { Container } from "@earendil-works/pi-tui";
 import { assertNotNested, resolveChildCwd } from "../child-runtime/policy.ts";
 import { copyFinalizationProgress } from "../child-runtime/guard-protocol.ts";
-import { loadDelegateConfig, resolveAgent, resolveCheckpointAgent, type AgentConfig, type Kind } from "./config.ts";
+import { delegateConfigWarnings, loadDelegateConfig, resolveAgent, resolveCheckpointAgent, type AgentConfig, type Kind } from "./config.ts";
 import { createCheckpointHooks, type CheckpointResult } from "./checkpoints.ts";
 import {
 	delegateTargetLine,
@@ -63,14 +63,6 @@ type ViewContext = {
 	isError?: boolean;
 	invalidate?: () => void;
 };
-
-/** Role-specific parent guidance, injected only while the role is enabled. */
-const roleGuidelines: Array<[string, string]> = [
-	["recon", "Use delegate kind recon for read-only repo mapping, file lookup, failure reproduction and narrow review evidence, not broad judgment. Prefer it over reading many files or long logs in the parent."],
-	["implement", "Use delegate kind implement for implementation and tests once scope and acceptance criteria are defined. Implement children may commit locally unless the task forbids it; forbid it when children share a worktree."],
-	["review", "Use delegate kind review, which is read-only, only if implementation failed or independent judgment is required. Keep first-pass handoffs neutral: omit requests for approval, implementer self-assessments and other reviewers' verdicts. For fix verification, supply the prior finding and reproduction, and require independent reassessment."],
-	["oracle", "Use delegate kind oracle, which is read-only, only as a last resort, without parallel delegates."],
-];
 
 function formatOutput(input: { text: string; failed: boolean; kind: Kind; model?: string; details: Record<string, unknown> }) {
 	return {
@@ -318,6 +310,10 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 			});
 		}
 		bindUi(ctx);
+		for (const warning of delegateConfigWarnings(configPaths)) {
+			if (ctx.hasUI) ctx.ui.notify(warning, "warning");
+			else console.error(warning);
+		}
 		cards.restore(ctx.sessionManager.getBranch?.() ?? []);
 		await accounting.activate(ctx.sessionManager.getSessionId(), ctx.hasUI ? ctx.ui : undefined);
 		checkpoints.restore(_event, ctx);
@@ -429,10 +425,11 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		promptGuidelines: [
 			"Before each substantial task, assess delegate: hand isolated work to a child when it saves parent context or time. Small or tightly coupled edits stay with the parent.",
 			"The parent keeps architecture and security decisions, ambiguity resolution, destructive or external actions, integration, final validation and the final answer.",
-			...roleGuidelines.flatMap(([kind, rule]) => config.agents[kind] && config.agents[kind].enabled !== false ? [rule] : []),
+			...Object.values(config.agents).flatMap(agent => agent.enabled !== false && agent.parentGuideline ? [agent.parentGuideline] : []),
 			"Roles fix the model. Never work around a disabled role or present one model's result as another's; if a different model is needed, tell the user to configure it with /pi-delegate roles.",
 			"Give every child a self-contained task: goal, exact cwd/targets, relevant context, required evidence or checks, acceptance criteria and stop rules. Nothing is added automatically, so supply diffs and artifacts as file paths. State which edits and which validation commands are allowed. Give parallel children disjoint files and scopes.",
 			"Child results are evidence, not proof: inspect each result and diff, rerun fast checks and validate the integrated result.",
+			...config.parentGuidelines,
 		],
 		parameters: Type.Object({
 			kind: Type.String({ description: `Role: ${enabledRoles()}.` }),
@@ -469,7 +466,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 						const pricedModel = alternative && ctx.modelRegistry.find(alternative.model.slice(0, slash), alternative.model.slice(slash + 1));
 						savingsInfo = alternative && !isLocalModel(alternative.model) ? loadSavingsSnapshot({
 							key: { localModel: resolved.model, alternativeModel: alternative.model, kind, localThinking: resolved.agent.thinking,
-								alternativeThinking: alternative.thinking, tools, promptHash: fingerprint(agentPrompt(resolved.agent)) },
+								alternativeThinking: alternative.thinking, tools, promptHash: fingerprint(agentPrompt(resolved.agent, config.childRules)) },
 							files: config.calibrationProfiles, pricing: pricedModel?.cost,
 						}) : { reason: "No hosted alternative configured for this local model" };
 					} catch { savingsInfo = { reason: "Alternative pricing/calibration unavailable" }; }

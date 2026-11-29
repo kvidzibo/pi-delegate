@@ -13,7 +13,7 @@ export async function savingsProbe(pi: ExtensionAPI, ctx: ExtensionCommandContex
 	const handlers = new Map<string, Function>(); let tool: any;
 	const s = savings();
 	s.profile.key.tools = ["read", "grep", "find", "ls", "bash"];
-	s.profile.key.promptHash = fingerprint(loadDelegateConfig({ shippedPath: fileURLToPath(new URL("../../delegate/config.json", import.meta.url)) }).agents.recon.prompt);
+	s.profile.key.promptHash = fingerprint(loadDelegateConfig({ shippedPath: fileURLToPath(new URL("../../delegate/config.json", import.meta.url)) }).agents.recon.systemPrompt);
 	const { keyId } = await import("../../delegate/calibration.ts"); s.profile.id = keyId(s.profile.key);
 	const file = join(ctx.cwd, "profile.json"); writeFileSync(file, JSON.stringify(s.profile));
 	const configPath = join(getAgentDir(), "delegate.json"); writeFileSync(configPath, JSON.stringify({
