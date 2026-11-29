@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Review-comment generator 2.0.0. Node.js 22+, standard library only.
+// Review-comment generator 2.1.0. Node.js 22+, standard library only.
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const OUTCOMES = ['clean', 'changes_required', 'incomplete', 'failed', 'not_run'];
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -210,8 +210,7 @@ function render(history) {
     });
     lines.push('', '**Validation:**', ...input.validation.map(item => `\n${fullText(item)}\n`));
     if (!input.validation.length) lines.push('None recorded.');
-    lines.push('', '**Limits:**', ...input.limits.map(item => `\n${fullText(item)}\n`));
-    if (!input.limits.length) lines.push('None reported.');
+    if (input.limits.length) lines.push('', '**Limits:**', ...input.limits.map(item => `\n${fullText(item)}\n`));
     lines.push('', '</details>');
     const section = lines.join('\n');
     if (position === 0) return section;
@@ -295,7 +294,17 @@ function completionHook(payload) {
     base: context.base, head: context.head, outcome: !done ? 'failed' : issues.length ? 'changes_required' : 'clean',
     validation: context.validation.map(check => `${check.check}: ${check.result}${check.details ? ` — ${check.details}` : ''}`), limits: [],
   };
-  if (!done) input.limits.push(`Worker ${payload.status}; the review did not complete${issues.length ? `. Issues logged before it stopped are listed` : ''}.`);
+  requireThat(payload.stopReason == null || typeof payload.stopReason === 'string', 'hook: invalid stopReason');
+  const stop = payload.stopReason ? printable(payload.stopReason).trim() : '';
+  if (!done) input.limits.push(`Worker ${payload.status}${stop ? ` (stop reason: ${stop})` : ''}; the review did not complete${issues.length ? `. Issues logged before it stopped are listed` : ''}.`);
+  // Runtime signals only, never reviewer prose: a wrapped or cut-short review may be partial.
+  const runtime = payload.outcome?.limitations ?? [];
+  strings(runtime, 'outcome limitations');
+  requireThat(payload.wrapRequested === undefined || typeof payload.wrapRequested === 'boolean', 'hook: invalid wrapRequested');
+  const partial = done && (payload.wrapRequested === true || runtime.length > 0);
+  if (payload.wrapRequested) input.limits.push('The parent asked the reviewer to wrap up early; coverage may be partial.');
+  input.limits.push(...runtime.map(limit => `Delegate runtime limitation: ${limit}.`));
+  if (partial && input.outcome === 'clean') input.outcome = 'incomplete';
   // Gaps prevent approval but never hide required changes.
   if (input.outcome === 'clean' && (!context.validation.length || context.validation.some(check => check.result !== 'passed'))) {
     input.outcome = 'incomplete';
@@ -317,8 +326,9 @@ function completionHook(payload) {
   process.stderr.write(`Review comment: ${commentPath}\nHistory: ${historyPath}\n`);
   // pi-delegate returns this to the parent with the worker result.
   const lows = issues.filter(issue => issue.severity === 'low').length;
-  const rereview = !done || issues.length > lows || lows > 2;
-  return `Review ${number}: ${input.outcome} · Findings: ${severityCounts(issues) || (done ? '0' : 'not assessed')}\nRe-review after fixes: ${rereview ? 'required' : 'not required'}${!done ? ' (the review did not complete; rerun it)' : ''}\nComment draft: ${commentPath}\n`;
+  const rereview = !done || partial || issues.length > lows || lows > 2;
+  const reason = !done ? ' (the review did not complete; rerun it)' : partial ? ' (the review may be partial; rerun it)' : '';
+  return `Review ${number}: ${input.outcome} · Findings: ${severityCounts(issues) || (done ? '0' : 'not assessed')}\nRe-review after fixes: ${rereview ? 'required' : 'not required'}${reason}\nComment draft: ${commentPath}\n`;
 }
 function main(args) {
   if (args.length === 1 && args[0] === '--version') return `${VERSION}\n`;

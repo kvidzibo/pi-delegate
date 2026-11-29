@@ -61,7 +61,7 @@ process.stdin.on('end', () => {
 	assert.equal(received.payload.role, "review"); assert.equal(received.payload.model, "hosted/mock");
 	assert.equal(received.payload.reasoning, "high"); assert.equal(received.payload.status, "done");
 	assert.equal(received.payload.runId, done.archive!.runId);
-	assert.deepEqual(received.payload.response, { text: "done" });
+	assert.deepEqual(received.payload.response, { text: "done" }); assert.equal(received.payload.wrapRequested, false);
 	assert.equal(received.payload.paths.issues, join(received.payload.paths.dir, "issues.jsonl"));
 	assert.match(done.completionHook!.stdout!, /^Re-review: \[31mrequired\ny+$/, "control characters never reach the terminal"); assert.equal(Buffer.byteLength(done.completionHook!.stdout!), 2047);
 	assert.match(completionHookContent(done.completionHook)[0].text, /^Completion hook: succeeded \(exit 0\)\.\nRe-review: \[31mrequired\n/);
@@ -90,6 +90,16 @@ process.stdin.on('end', () => {
 		assert.equal(refused.status, "failed");
 		assert.equal(existsSync(marker), false, "ENOEXEC must not fall back to a shell");
 	}
+
+	let controlled!: () => void;
+	const ready = new Promise<void>(resolve => { controlled = resolve; });
+	const wrapping = spawn("review", agent, input => new Promise(resolve => {
+		input.onControl?.({ wrap: () => { queueMicrotask(() => resolve({ text: "wrapped", exitCode: 0, stderrTail: "", stopReason: "stop" })); return true; } });
+		controlled();
+	}));
+	await ready; scheduler.wrap(wrapping.id);
+	assert.equal((await finishHook(wrapping.id)).status, "done");
+	assert.equal(entries().find(entry => entry.payload.jobId === wrapping.id).payload.wrapRequested, true);
 
 	const failure = await finishHook(spawn("review", agent, async () => ({ text: "partial, not JSON", exitCode: 1, stderrTail: "", stopReason: "error" })).id);
 	assert.equal(failure.status, "failed"); assert.equal(failure.completionHook?.status, "succeeded");

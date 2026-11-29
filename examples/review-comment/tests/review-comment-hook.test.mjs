@@ -125,9 +125,15 @@ test('automatic review hook records archived acceptance context and terminal rev
     accept(completion(), 'incomplete', '0', 'not required');
     archive();
     accept(completion([], { recordingError: 'Recording could not be saved' }), 'incomplete', '0', 'not required');
+    // Runtime signals that the review may be partial block a clean outcome and require another round.
+    const wrapped = accept(completion([], { wrapRequested: true, outcome: { limitations: ['unanswered-wrap'] } }), 'incomplete', '0', 'required (the review may be partial; rerun it)');
+    assert.deepEqual(wrapped.input.limits, ['The parent asked the reviewer to wrap up early; coverage may be partial.', 'Delegate runtime limitation: unanswered-wrap.']);
+    assert.match(readFileSync(comment, 'utf8').split('<details><summary>Review')[0], /\*\*Limits:\*\*[\s\S]*wrap up early/);
+    accept(completion([low], { wrapRequested: true }), 'changes_required', '1 low', 'required (the review may be partial; rerun it)');
     assert.equal(accept(completion([], { response: { text: ' \n' } }), 'clean', '0', 'not required').summary, 'No summary returned.');
     // A failed or cancelled worker never yields a review, but keeps what it logged.
-    const cancelled = accept(completion([], { status: 'failed', response: { text: `Worker cancelled: ${malicious}` } }), 'failed', 'not assessed', 'required (the review did not complete; rerun it)');
+    const cancelled = accept(completion([], { status: 'failed', stopReason: 'aborted', response: { text: `Worker cancelled: ${malicious}` } }), 'failed', 'not assessed', 'required (the review did not complete; rerun it)');
+    assert.deepEqual(cancelled.input.limits, ['Worker failed (stop reason: aborted); the review did not complete.']);
     assert.deepEqual([cancelled.summary, cancelled.issues, cancelled.resolutions], [null, [], []], 'failed prose must never become a review');
     const partial = accept(completion([finding], { status: 'failed', response: { text: '' } }), 'failed', '1 high', 'required (the review did not complete; rerun it)');
     assert.deepEqual([partial.summary, partial.issues], [null, [finding]]);
@@ -157,7 +163,7 @@ test('automatic review hook records archived acceptance context and terminal rev
     archive();
     for (const overrides of [
       { role: 'implement' }, { version: 1 }, { model: 42 }, { durationMs: -1 }, { runId: '' },
-      { response: {} }, { paths: { task } },
+      { response: {} }, { paths: { task } }, { wrapRequested: 'yes' }, { stopReason: 7 }, { outcome: { limitations: [''] } },
     ]) reject(completion([], overrides));
     // The issue log is model-written data: anything but well-formed issues fails closed.
     reject(completion([{ ...finding, severity: 'urgent' }]));

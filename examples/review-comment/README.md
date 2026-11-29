@@ -60,17 +60,17 @@ Before publishing:
 
 The draft shows the latest review first, older reviews collapsed, full details and pinned source links. Headlines and resolution summaries are capped at 15 words; full text remains in Details. Findings begin `Unresolved`. A finding links to its source only when the reviewer gave a safe repository-relative `file`.
 
-**Re-review after fixes** is `required` when any finding is medium or higher, when there are more than two lows, or when the review did not complete. Otherwise fix or dismiss the lows without another round.
+**Re-review after fixes** is `required` when any finding is medium or higher, when there are more than two lows, or when the review did not complete or may be partial. Otherwise fix or dismiss the lows without another round.
 
 | Outcome | Meaning |
 | --- | --- |
 | `clean` | Completed review, no findings, passing parent validation |
 | `changes_required` | Completed review with findings, even when parent validation is incomplete |
-| `incomplete` | No findings, but parent validation is missing, failed or inconclusive, or recording failed |
+| `incomplete` | No findings, but parent validation is missing, failed or inconclusive, recording failed, or the review may be partial: the parent requested a wrap-up or pi-delegate reported a runtime limitation |
 | `failed` | Worker failed or was cancelled. Findings logged before it stopped are listed; rerun the review |
 | `not_run` | Manual record only; no review attempted |
 
-Empty findings and worker completion do not prove approval: a reviewer that describes defects in prose without calling `log_an_issue` still comes out `clean`, so read the summary. Recording warnings prevent automatic clean output; the parent must not silently dismiss them or invent verification.
+Empty findings and worker completion do not prove approval: a reviewer that describes defects in prose without calling `log_an_issue` still comes out `clean`, so read the summary. Details list **Limits** only when there are any: worker failures with their stop reason, wrap-up requests, pi-delegate runtime limitations, validation gaps and recording warnings. Recording warnings prevent automatic clean output; the parent must not silently dismiss them or invent verification.
 
 ## Corrections and recovery
 
