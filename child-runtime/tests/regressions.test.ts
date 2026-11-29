@@ -61,8 +61,6 @@ test("a natively aborted run is never reported as a completed answer", async (t)
 	const run = start(t);
 	run.answer("Looks complete");
 	run.emit({ type: "agent_settled", aborted: true });
-	await new Promise(resolve => setImmediate(resolve));
-	run.proc.close(0);
 	const result = await within(run.pending);
 	assert.equal(result.stopReason, "aborted");
 	assert.equal(isFailedChildResult(result), true);
