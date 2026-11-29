@@ -201,7 +201,7 @@ test('review comment CLI preserves review history through add, resolve and rende
     write(legacyHistory, { version: 1, pr_url: pr, runs: [
       { number: 1, input: { ...first, id: 'legacy-changes' }, response: { ...legacyReport, findings: [legacyFinding], verification_limits: [], verdict: 'fix_first' }, resolutions: ['Fixed earlier'] },
       { number: 2, input: { ...clean, id: 'legacy-clean', limit_resolutions: ['Legacy disposition'] }, response: legacyReport, resolutions: [] },
-      { number: 3, input: { ...first, id: 'legacy-blocked', outcome: 'incomplete' }, response: { ...legacyReport, verdict: 'blocked' }, resolutions: [] },
+      { number: 3, input: { ...first, id: 'legacy-blocked', outcome: 'incomplete', limit_resolutions: ['Still open'] }, response: { ...legacyReport, verdict: 'blocked' }, resolutions: [] },
       { number: 4, input: { ...first, id: 'legacy-failed', outcome: 'failed', limits: ['Process failed'] }, response: null, resolutions: [] },
     ] });
     const legacyBytes = readFileSync(legacyHistory);
@@ -216,7 +216,7 @@ test('review comment CLI preserves review history through add, resolve and rende
     assert.equal(upgraded.version, 2);
     assert.deepEqual(upgraded.runs.map(run => run.input.outcome), ['changes_required', 'clean', 'incomplete', 'failed', 'clean']);
     assert.deepEqual(upgraded.runs[0].issues, [{ severity: 'high', title: 'Legacy finding headline', evidence: 'Legacy evidence', file: 'src/old.ts', line: 3 }]);
-    assert.deepEqual(upgraded.runs[2].input.limits, ['Legacy limit']);
+    assert.deepEqual(upgraded.runs[2].input.limits, ['Reviewer limit: Legacy limit — Parent disposition: Still open'], 'a disposed limit still explains an incomplete run');
     assert.ok(upgraded.runs.every(run => !('response' in run) && !('limit_resolutions' in run.input)));
     rmSync(legacyHistory);
     assert.deepEqual(readdirSync(dir).sort(), ['github.json', 'history.json', 'input.json', 'response.json', 'symlink.json']);

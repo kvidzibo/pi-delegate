@@ -113,10 +113,11 @@ function upgradeRun(run) {
   const dispositions = input.limit_resolutions;
   delete input.limit_resolutions;
   if (!response) return { ...rest, input, summary: null, issues: [] };
-  // A limit the parent already disposed of is a validation record, so a clean run stays free of open limits.
-  input.validation = [...response.checks.map(check => `${check.check}: ${check.result}${check.details ? ` — ${check.details}` : ''}`),
-    ...(dispositions ? response.verification_limits.map((limit, index) => `Reviewer limit: ${limit} — Parent disposition: ${dispositions[index]}`) : []), ...input.validation];
-  if (!dispositions) input.limits = [...response.verification_limits, ...input.limits];
+  // In a clean run, a limit the parent disposed of is a validation record: clean has no open limits.
+  const reviewerLimits = response.verification_limits.map((limit, index) => dispositions ? `Reviewer limit: ${limit} — Parent disposition: ${dispositions[index]}` : limit);
+  const settled = input.outcome === 'clean';
+  input.validation = [...response.checks.map(check => `${check.check}: ${check.result}${check.details ? ` — ${check.details}` : ''}`), ...(settled ? reviewerLimits : []), ...input.validation];
+  if (!settled) input.limits = [...reviewerLimits, ...input.limits];
   return { ...rest, input, summary: `${response.scope}\n\nReviewer verdict: ${response.verdict}`,
     issues: response.findings.map(finding => ({ severity: finding.severity, title: finding.finding, evidence: finding.evidence, file: finding.path, line: finding.start_line })) };
 }

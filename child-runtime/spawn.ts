@@ -447,6 +447,8 @@ export async function runPiChild(input: RunPiChildInput): Promise<ChildResult> {
 				const next = applyAssistantSnapshot(state, parsed, input.maxOutputBytes);
 				if (next !== state) { state = next; answers.observe(state); }
 				if (isAgentSettled(parsed) && !settled) {
+					// A natively aborted run is not a completed answer, whatever its last message says.
+					if (parsed.aborted === true) stopKind ??= "aborted";
 					settled = true;
 					closeStdin();
 				}

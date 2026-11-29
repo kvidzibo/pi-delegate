@@ -3,6 +3,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { assertKind, delegateConfigRevision, parseCompletionHook, resolveCheckpointAgent, saveCheckpointSettings, saveDelegatePatch, saveRolesSpeed, settingsConflict, type AgentConfig, type ConfigPaths, type DelegateConfig, type Kind } from "./config.ts";
 import { roleMenu } from "./role-menu.ts";
 import { ISSUE_TOOL } from "../child-runtime/issue-protocol.ts";
+import { toggleRoleTool } from "./capabilities.ts";
 import { SPEEDS, speedForModel, supportedSpeeds, type Speed } from "../child-runtime/speed.ts";
 import { modelId, pickDelegateModel, scopedDelegateModels, type AvailableModel } from "./model-picker.ts";
 
@@ -335,9 +336,7 @@ export class ModelCommand {
 						...names.map(id => ({ id, label: id, // log_an_issue is opt-in by name: "All tools" does not load it.
 						currentValue: (draft.tools.includes("*") && id !== ISSUE_TOOL) || draft.tools.includes(id) ? "yes" : "no", values: ["no", "yes"] })),
 					], signal, (id, value) => {
-						if (draft.tools.includes("*")) draft.tools = names.filter(tool => tool !== ISSUE_TOOL);
-						draft.tools = draft.tools.filter(tool => tool !== id);
-						if (value === "yes") draft.tools.push(id);
+						draft.tools = toggleRoleTool(draft.tools, names, id, value === "yes");
 					});
 					if (tool === "all") draft.tools = ["*"];
 					else if (tool === "none") draft.tools = [];

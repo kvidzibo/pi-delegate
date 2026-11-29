@@ -57,6 +57,15 @@ test("startup handshake withholds the task and fails closed without any prompt",
 	assert.equal(failed.proc.stdinBytes, "");
 });
 
+test("a natively aborted run is never reported as a completed answer", async (t) => {
+	const run = start(t);
+	run.answer("Looks complete");
+	run.emit({ type: "agent_settled", aborted: true });
+	const result = await within(run.pending);
+	assert.equal(result.stopReason, "aborted");
+	assert.equal(isFailedChildResult(result), true);
+});
+
 test("shutdown aborts a pending startup handshake", async (t) => {
 	let handshakeSignal: AbortSignal | undefined;
 	const waiting = start(t, { beforePrompt: async signal => {

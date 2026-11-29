@@ -3,6 +3,7 @@ import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { toggleRoleTool } from "../capabilities.ts";
 import { test } from "node:test";
 import {
 	assertKind,
@@ -115,8 +116,119 @@ test("user overlay overrides one model", () => {
 	assert.deepEqual(retired.agents.recon, output.agents.recon, "retired response-schema settings are ignored, not refused");
 	assert.ok(shipped().agents.review.tools.includes("log_an_issue"));
 	assert.deepEqual(Object.entries(shipped().agents).filter(([, agent]) => agent.tools.includes("log_an_issue")).map(([kind]) => kind), ["review"]);
+	// Roles → Tools: the wildcard keeps unlisted extension tools unless an ordinary tool is switched off.
+	const names = ["read", "bash", "log_an_issue"];
+	assert.deepEqual(toggleRoleTool(["*"], names, "log_an_issue", true), ["*", "log_an_issue"]);
+	assert.deepEqual(toggleRoleTool(["*", "log_an_issue"], names, "log_an_issue", false), ["*"]);
+	assert.deepEqual(toggleRoleTool(["*", "log_an_issue"], names, "bash", false), ["read", "log_an_issue"]);
+	assert.deepEqual(toggleRoleTool(["*"], names, "bash", false), ["read"]);
+	assert.deepEqual(toggleRoleTool(["read"], names, "bash", true), ["read", "bash"]);
 });
 
+test("legacy context settings are accepted but ignored in defaults and overlays", () => {
+	const base = shipped();
+	for (const context of [[], ["git-diff"], [{ source: "git-changed-files" }], "obsolete", null]) {
+		const legacy = { ...base, agents: { ...base.agents, review: { ...base.agents.review, context } } };
+		assert.deepEqual(parseDelegateConfig(legacy, "legacy.json"), base);
+		assert.deepEqual(mergeDelegateConfig(base, { agents: { review: { context } } }, "overlay.json"), base);
+	}
+	for (const offline of [true, false, "obsolete"]) {
+		const legacy = { ...base, agents: { ...base.agents, recon: { ...base.agents.recon, offline } } };
+		assert.deepEqual(parseDelegateConfig(legacy, "legacy.json"), base);
+		assert.deepEqual(mergeDelegateConfig(base, { agents: { recon: { offline } } }, "overlay.json"), base);
+	}
+});
+
+test("new overlay agents require a model and prompt", () => {
+	assert.throws(
+		() => mergeDelegateConfig(shipped(), { agents: { scout: { model: "x" } } }, "overlay.json"),
+		/prompt/,
+	);
+	assert.throws(() => resolveAgent("missing", shipped()), /unknown role/);
+	assert.throws(() => resolveAgent("constructor", shipped()), /unknown role/);
+});
+
+test("load uses shipped when user file missing", () => {
+	const loaded = loadDelegateConfig({
+		shippedPath,
+		userPath: join(tmpdir(), "pi-delegate-missing-user.json"),
+	});
+	assert.deepEqual(loaded, shipped());
+});
+
+test("load merges user overlay file", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-delegate-config-"));
+	const userPath = join(dir, "delegate.json");
+	writeFileSync(userPath, JSON.stringify({ agents: { implement: { model: "llama.cpp/qwen" } } }));
+	const loaded = loadDelegateConfig({ shippedPath, userPath });
+	assert.equal(loaded.agents.implement.model, "llama.cpp/qwen");
+	assert.equal(loaded.agents.recon.model, shipped().agents.recon.model);
+});
+
+test("model saves preserve overlays, reject stale/invalid config, and keep symlink targets", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-delegate-model-config-"));
+	const userPath = join(dir, "delegate.json");
+	const paths = { shippedPath, userPath };
+	try {
+		const current = shipped().agents.recon;
+		const patch = { model: "hosted/first" };
+		saveDelegatePatch(paths, "recon", current, patch);
+		assert.deepEqual(JSON.parse(readFileSync(userPath, "utf8")), { agents: { recon: patch } });
+		const overlay = { maxConcurrent: 3, note: "keep", agents: {
+			recon: { ...patch, prompt: "Custom recon prompt\nPreserve this text.", responseTemplate: "  Summary:\n{{literal}}\n", saveToFile: true, thinking: "medium", tools: ["read"], context: ["git-diff"], note: "keep role", offline: true }, review: { model: "other/review" },
+			docs: { model: "hosted/docs", prompt: "Write documentation.", context: [{ source: "git-changed-files" }] },
+		} };
+		writeFileSync(userPath, JSON.stringify(overlay));
+		const live = loadDelegateConfig(paths).agents.recon;
+		const local = { model: "ollama/team/model" };
+		saveDelegatePatch(paths, "recon", live, local);
+		assert.deepEqual(JSON.parse(readFileSync(userPath, "utf8")), { ...overlay, agents: {
+			...overlay.agents, recon: { ...overlay.agents.recon, ...local },
+		} });
+		const before = readFileSync(userPath, "utf8");
+		assert.throws(() => saveDelegatePatch(paths, "recon", live, { model: "hosted/stale" }), /changed on disk/);
+		assert.equal(readFileSync(userPath, "utf8"), before);
+		for (const bad of ["{broken", '{"agents":{"recon":false}}']) {
+			writeFileSync(userPath, bad);
+			assert.throws(() => saveDelegatePatch(paths, "recon", live, { model: "hosted/new" }));
+			assert.equal(readFileSync(userPath, "utf8"), bad);
+		}
+		writeFileSync(userPath, before);
+		if (process.platform !== "win32") {
+			const link = join(dir, "linked.json"); symlinkSync(userPath, link);
+			saveDelegatePatch({ shippedPath, userPath: link }, "recon", loadDelegateConfig(paths).agents.recon, { model: "hosted/symlink" });
+			assert.equal(lstatSync(link).isSymbolicLink(), true);
+			assert.equal(loadDelegateConfig(paths).agents.recon.model, "hosted/symlink");
+			const defaults = join(dir, "defaults.json"), alias = join(dir, "defaults-link.json");
+			writeFileSync(defaults, readFileSync(shippedPath, "utf8")); symlinkSync(defaults, alias);
+			assert.throws(() => saveDelegatePatch({ shippedPath: defaults, userPath: alias }, "recon", current, { model: "hosted/new" }), /shipped delegate defaults/);
+			assert.equal(readFileSync(defaults, "utf8"), readFileSync(shippedPath, "utf8"));
+		}
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("reasoning saves only thinking and refuses stale reasoning without writing", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-delegate-thinking-"));
+	const paths = { shippedPath, userPath: join(dir, "delegate.json") };
+	try {
+		const overlay = { note: "keep", agents: { recon: { model: "hosted/unchanged", thinking: "low", prompt: "Custom prompt", offline: false, tools: ["read"], context: ["git-diff"] } } };
+		writeFileSync(paths.userPath, JSON.stringify(overlay));
+		const current = loadDelegateConfig(paths).agents.recon;
+		saveDelegatePatch(paths, "recon", current, { thinking: "xhigh" });
+		assert.equal(loadDelegateConfig(paths).agents.recon.thinking, "xhigh");
+		assert.deepEqual(JSON.parse(readFileSync(paths.userPath, "utf8")), {
+			...overlay, agents: { recon: { ...overlay.agents.recon, thinking: "xhigh" } },
+		});
+		assert.equal(current.thinking, "low");
+		const before = readFileSync(paths.userPath, "utf8");
+		assert.throws(() => saveDelegatePatch(paths, "recon", current, { thinking: "off" }), /changed on disk/);
+		assert.equal(readFileSync(paths.userPath, "utf8"), before);
+		const changedModel = JSON.stringify({ ...overlay, agents: { recon: { ...overlay.agents.recon, model: "hosted/changed" } } });
+		writeFileSync(paths.userPath, changedModel);
+		assert.throws(() => saveDelegatePatch(paths, "recon", current, { thinking: "max" }), /changed on disk/);
+		assert.equal(readFileSync(paths.userPath, "utf8"), changedModel);
+	} finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("broken shipped invariants refused", () => {
 	const config = shipped();

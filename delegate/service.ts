@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ISSUE_TOOL } from "../child-runtime/issue-protocol.ts";
 import { Accounting } from "./accounting.ts";
@@ -107,7 +107,9 @@ export function enqueueDelegate(input: {
 					});
 				}, childSignal);
 				responseText = result.text;
-				return result;
+				// The parent never parses issues, but must learn that some were logged and where.
+				return issueLogPath && existsSync(issueLogPath)
+					? { ...result, text: `${result.text}\n\nLogged issues (one JSON object per line): ${issueLogPath}` } : result;
 			},
 		});
 	} catch (error) {

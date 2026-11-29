@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -57,10 +57,17 @@ test("only roles that name log_an_issue get the issue log, at the archived path 
 		const job = enqueueDelegate({ scheduler, accounting, agent: { ...agent, tools: [...tools] },
 			identity: { kind: "review", requestedModel: agent.model, thinking: "off", cwd: root, parentSessionId: "test", toolCallId: tools.join() },
 			task: "Review", background: false, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
-			childRunner: async input => { issueLogPath = input.issueLogPath; return { text: "done", stopReason: "stop", exitCode: 0, stderrTail: "" }; },
+			childRunner: async input => {
+				issueLogPath = input.issueLogPath;
+				if (issueLogPath) writeFileSync(issueLogPath, '{"severity":"low","title":"Typo","evidence":"Seen"}\n');
+				return { text: "done", stopReason: "stop", exitCode: 0, stderrTail: "" };
+			},
 		});
 		const done = await scheduler.wait(job.id);
-		assert.equal(issueLogPath, expected ? join(dirname(done.archive!.sessionFile), "issues.jsonl") : undefined);
+		const path = join(dirname(done.archive!.sessionFile), "issues.jsonl");
+		assert.equal(issueLogPath, expected ? path : undefined);
+		// Without a hook the parent still learns that issues exist and where; it never gets them parsed.
+		assert.equal(done.answer, expected ? `done\n\nLogged issues (one JSON object per line): ${path}` : "done");
 	}
 });
 

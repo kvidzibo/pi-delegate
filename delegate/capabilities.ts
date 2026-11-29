@@ -19,6 +19,13 @@ export interface CapabilityManifest {
 	filesystemSandbox: false;
 }
 
+/** Roles → Tools toggle. log_an_issue is opt-in by name: a wildcard neither grants it nor is expanded by it. */
+export function toggleRoleTool(tools: readonly string[], names: readonly string[], id: string, on: boolean): string[] {
+	const expanded = id !== ISSUE_TOOL && tools.includes("*")
+		? names.filter(tool => tool !== ISSUE_TOOL || tools.includes(ISSUE_TOOL)) : tools;
+	return [...expanded.filter(tool => tool !== id), ...(on ? [id] : [])];
+}
+
 export function describeCapabilities(configuredTools: readonly string[]): CapabilityManifest {
 	// Match Pi CLI --tools parsing (join, split, trim, ignore empties), then exact-name selection.
 	const names = new Set(configuredTools.flatMap(value => value.split(",").map(name => name.trim()).filter(Boolean)));
