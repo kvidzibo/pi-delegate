@@ -33,9 +33,10 @@ export type NotifyPayload = {
 
 /**
  * `wake` resumes an idle parent; `turn` joins a busy parent's run once its current tool calls finish;
- * `silent` joins the context at the next user prompt without waking the parent.
+ * `silent` joins the context at the next user prompt without waking the parent;
+ * `start` joins a run that is starting.
  */
-export type NotifyMode = "wake" | "turn" | "silent";
+export type NotifyMode = "wake" | "turn" | "silent" | "start";
 export type NotifySend = (payload: NotifyPayload, mode: NotifyMode) => void;
 
 export type NotifyTimers = {
@@ -147,7 +148,7 @@ export function paintNotify(theme: ThemeFg, details: NotifyDetails, expanded = f
 export class NotifyGate {
 	private readonly consumed = new Set<string>();
 	private readonly sent = new Set<string>();
-	private readonly timers = new Map<string, unknown>();
+	private readonly timers = new Map<string, { timer: unknown; snap: JobSnapshot }>();
 	private readonly checkIns = new Map<string, { timer: unknown; wrapped: boolean }>();
 	private readonly silent = new Set<string>();
 	private readonly maxOutputBytes?: number;
@@ -225,6 +226,14 @@ export class NotifyGate {
 		return this.silent.has(id);
 	}
 
+	/** Sends every finished result still held, now; `start` hands them all to a starting run. */
+	flushHeld(mode?: "start"): void {
+		for (const [id, held] of [...this.timers]) {
+			this.clearTimer(id);
+			this.flush(held.snap, mode);
+		}
+	}
+
 	/** True while a finished job's result still waits for delivery. */
 	hasPending(): boolean {
 		return this.timers.size > 0;
@@ -235,11 +244,11 @@ export class NotifyGate {
 		for (const id of [...this.checkIns.keys()]) this.clearCheckIn(id);
 	}
 
-	private flush(snap: JobSnapshot): void {
+	private flush(snap: JobSnapshot, start?: "start"): void {
 		if (this.consumed.has(snap.id) || this.sent.has(snap.id)) return;
 		if (!this.isLive()) return;
-		let mode: NotifyMode = this.silent.has(snap.id) ? "silent" : "wake";
-		if (this.busy()) {
+		let mode: NotifyMode = start ?? (this.silent.has(snap.id) ? "silent" : "wake");
+		if (!start && this.busy()) {
 			// A run under way, including one the user started after an interrupt, takes it at its next turn.
 			// Otherwise wait: a next-turn message sent while a run starts would miss that run.
 			if (!this.joinsTurn()) {
@@ -288,13 +297,13 @@ export class NotifyGate {
 
 	private arm(snap: JobSnapshot): void {
 		this.clearTimer(snap.id);
-		this.timers.set(
-			snap.id,
-			this.timersApi.setTimeout(() => {
+		this.timers.set(snap.id, {
+			snap,
+			timer: this.timersApi.setTimeout(() => {
 				this.timers.delete(snap.id);
 				this.flush(snap);
 			}, this.holdMs),
-		);
+		});
 	}
 
 	private busy(): boolean {
@@ -314,9 +323,9 @@ export class NotifyGate {
 	}
 
 	private clearTimer(id: string): void {
-		const timer = this.timers.get(id);
-		if (timer === undefined) return;
+		const held = this.timers.get(id);
+		if (held === undefined) return;
 		this.timers.delete(id);
-		this.timersApi.clearTimeout(timer);
+		this.timersApi.clearTimeout(held.timer);
 	}
 }

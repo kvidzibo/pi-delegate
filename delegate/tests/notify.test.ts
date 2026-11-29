@@ -166,6 +166,25 @@ test("a busy parent mid-run takes results at its next turn, check-ins wait until
 	assert.equal(timers.pending, 1);
 });
 
+test("a starting run or a boundary takes held results at once", () => {
+	const sent: Array<[string, string]> = [];
+	const timers = fakeTimers();
+	let joinable = false;
+	const gate = new NotifyGate({ send: (payload, mode) => sent.push([payload.details.jobId, mode]), isLive: () => true,
+		isBusy: () => true, canJoinTurn: () => joinable, timers: timers.api });
+	gate.observe(snap());
+	gate.observe(snap({ id: "d0002" }));
+	timers.flush();
+	assert.deepEqual(sent, [], "held while the run starts");
+	gate.flushHeld("start");
+	assert.deepEqual([...sent].sort(), [["d0001", "start"], ["d0002", "start"]]);
+	assert.equal(gate.hasPending(), false);
+	gate.observe(snap({ id: "d0003" }));
+	joinable = true;
+	gate.flushHeld();
+	assert.deepEqual(sent.at(-1), ["d0003", "turn"]);
+});
+
 test("consuming while the parent is busy suppresses the deferred notice", () => {
 	const sent: unknown[] = [];
 	const timers = fakeTimers();

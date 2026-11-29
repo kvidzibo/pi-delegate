@@ -213,7 +213,8 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	const wakeHold = (): void => { releaseHold?.(); releaseHold = undefined; };
 	const deliver = (payload: NotifyPayload, mode: NotifyMode): void => {
 		if (mode === "turn") turnInbox.push(payload);
-		else if (hasUI) pi.sendMessage(payload, mode === "silent" ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
+		// Pi adds next-turn messages sent while a run starts to that run.
+		else if (hasUI || mode === "start") pi.sendMessage(payload, mode === "wake" ? { deliverAs: "followUp", triggerTurn: true } : { deliverAs: "nextTurn" });
 		else {
 			// An interrupted run has no later turn to carry its results, but a later run may be held on this delivery.
 			if (mode === "wake") outbox.push(payload);
@@ -275,6 +276,8 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		if (parentSignal?.aborted) onParentAbort();
 		else parentSignal?.addEventListener("abort", onParentAbort, { once: true });
 	});
+	// A starting run carries every finished result still held, from its first request.
+	pi.on("before_agent_start", () => { gate.flushHeld("start"); });
 	// agent_before_settle still takes results that finish after agent_end.
 	pi.on("agent_end", () => { committing = false; });
 	pi.on("turn_start", () => { committing = false; });
@@ -303,12 +306,14 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	});
 	pi.on("turn_end", async (event, ctx) => {
 		const checkpoint = await checkpoints.turnEnd(event, ctx);
+		gate.flushHeld(); // A short turn must not outrun a held result.
 		if (!turnInbox.length || event.outcome !== "completed") return checkpoint;
 		// The run continues even when this turn would have been its last, so the parent reads the results.
 		return { entries: [...(checkpoint?.entries ?? event.entries), ...resultEntries(turnInbox.splice(0))], continue: true };
 	});
 	pi.on("agent_before_settle", async (event, ctx) => {
 		bindUi(ctx);
+		gate.flushHeld();
 		inTurns = false;
 		// With a UI, follow-up messages wake the idle parent and the user keeps the prompt.
 		if (hasUI) {
