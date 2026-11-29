@@ -20,6 +20,8 @@ export type NotifyDetails = {
 	status: string;
 	failed: boolean;
 	preview: string;
+	/** Archive run of the job: job IDs restart with each extension load. */
+	runId?: string;
 };
 
 export type NotifyPayload = {
@@ -90,7 +92,7 @@ export function statusText(snap: JobSnapshot, now = Date.now()): string {
 }
 
 function notifyDetails(snap: JobSnapshot, status: string): NotifyDetails {
-	return { jobId: snap.id, kind: snap.kind, model: snap.model, status, failed: snap.failed, preview: notifyPreview(snap) };
+	return { jobId: snap.id, kind: snap.kind, model: snap.model, status, failed: snap.failed, preview: notifyPreview(snap), ...(snap.archive?.runId ? { runId: snap.archive.runId } : {}) };
 }
 
 /** Start of every marker the child runtime leaves where it cut an answer (policy.ts, answers.ts), itself possibly clipped. */
@@ -148,7 +150,6 @@ export class NotifyGate {
 	private readonly timers = new Map<string, unknown>();
 	private readonly checkIns = new Map<string, { timer: unknown; wrapped: boolean }>();
 	private readonly silent = new Set<string>();
-	private readonly reported = new Set<string>();
 	private readonly maxOutputBytes?: number;
 	private readonly holdMs: number;
 	private readonly checkInMs: number;
@@ -217,15 +218,6 @@ export class NotifyGate {
 		if (this.consumed.has(id) || this.sent.has(id)) return;
 		this.silent.add(id);
 		this.clearCheckIn(id);
-	}
-
-	/** The parent's context received this job's result message: another copy would repeat it. */
-	markReported(id: string): void {
-		if (this.sent.has(id)) this.reported.add(id);
-	}
-
-	wasReported(id: string): boolean {
-		return this.reported.has(id);
 	}
 
 	/** True while a finished job's result still waits for delivery. */

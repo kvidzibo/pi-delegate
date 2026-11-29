@@ -45,6 +45,24 @@ function agentDir(): string {
 	return typeof getAgentDir === "function" ? getAgentDir() : join(homedir(), ".pi", "agent");
 }
 
+function sessionBranch(ctx: { sessionManager?: { getBranch?: () => readonly unknown[] } } | undefined): readonly unknown[] | undefined {
+	try {
+		return ctx?.sessionManager?.getBranch?.();
+	} catch {
+		return undefined;
+	}
+}
+
+/** True when this run's result message is in the session branch, so the parent's context holds it. */
+function inBranch(branch: readonly unknown[], job: { jobId: string; runId?: string }): boolean {
+	return branch.some(entry => {
+		const message = entry as { type?: string; customType?: string; details?: Partial<NotifyDetails> };
+		const details = message.details;
+		return message.type === "custom_message" && message.customType === NOTIFY_CUSTOM_TYPE && details?.jobId === job.jobId
+			&& details.runId === job.runId && details.status !== "running" && details.status !== "queued";
+	});
+}
+
 function errorResult(message: string, requested?: CapabilityManifest) {
 	const capabilities = copyCapabilities(requested);
 	return {
@@ -176,12 +194,10 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	const turnInbox: NotifyPayload[] = [];
 	// From a run's start until delegate has seen it settle: an abort is handled before anything wakes the parent.
 	let inRun = false, inTurns = false;
-	// Once delegate's turn_end has passed, only Pi's steering queue still reaches the next request.
-	let betweenTurns = false;
-	const steered = new Map<string, NotifyPayload>();
-	/** Boundary entries for results the parent's context now holds. */
+	// Results proposed at a boundary this run: a later handler may still drop them before Pi commits.
+	const proposed: NotifyPayload[] = [];
 	const resultEntries = (payloads: NotifyPayload[]) => payloads.map(payload => {
-		gate.markReported(payload.details.jobId);
+		proposed.push(payload);
 		return { type: "custom_message" as const, ...payload };
 	});
 	/** A result the parent collects itself must not also arrive as a message. */
@@ -196,10 +212,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	let releaseHold: (() => void) | undefined;
 	const wakeHold = (): void => { releaseHold?.(); releaseHold = undefined; };
 	const deliver = (payload: NotifyPayload, mode: NotifyMode): void => {
-		if (mode === "turn" && betweenTurns) {
-			pi.sendMessage(payload, { deliverAs: "steer" });
-			steered.set(payload.details.jobId, payload);
-		} else if (mode === "turn") turnInbox.push(payload);
+		if (mode === "turn") turnInbox.push(payload);
 		else if (hasUI) pi.sendMessage(payload, mode === "silent" ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
 		else {
 			// An interrupted run has no later turn to carry its results, but a later run may be held on this delivery.
@@ -257,50 +270,34 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		detachParentAbort();
 		interrupted = false;
 		inRun = inTurns = true;
-		betweenTurns = false;
 		parentSignal = ctx.signal;
 		if (parentSignal?.aborted) onParentAbort();
 		else parentSignal?.addEventListener("abort", onParentAbort, { once: true });
 	});
-	pi.on("agent_end", () => { inTurns = betweenTurns = false; });
-	pi.on("turn_start", () => { betweenTurns = false; });
-	pi.on("agent_settled", (event) => {
-		inTurns = betweenTurns = false;
+	pi.on("agent_end", () => { inTurns = false; });
+	pi.on("agent_settled", (event, ctx) => {
+		inTurns = false;
 		// An abort during retry backoff or compaction after a run's turns never reaches that run's signal.
 		if (event?.aborted && !interrupted) onParentAbort();
 		detachParentAbort();
 		checkpoints.settled();
 		// Results no boundary took, as after Esc or an error, are reported as for an idle or interrupted parent.
-		// Esc clears Pi's steering queue; another abort may leave a steered copy for the next prompt as well.
-		const leftovers = [...turnInbox.splice(0), ...steered.values()];
-		steered.clear();
+		const branch = sessionBranch(ctx);
+		const dropped = proposed.splice(0).filter(payload => branch && !inBranch(branch, payload.details));
+		const leftovers = [...dropped, ...turnInbox.splice(0)];
 		leftovers.forEach((payload, index) => {
 			// One wake-up carries them all: each waking message would start its own run after settling.
 			if (!interrupted && hasUI && index < leftovers.length - 1) {
-				try {
-					pi.sendMessage(payload, { triggerTurn: false });
-					gate.markReported(payload.details.jobId);
-				} catch { /* stale session */ }
+				try { pi.sendMessage(payload, { triggerTurn: false }); } catch { /* stale session */ }
 			} else {
 				try { deliver(payload, interrupted ? "silent" : "wake"); } catch { /* stale session */ }
 			}
 		});
 		inRun = false;
 	});
-	// Messages sent outside a boundary are reported once they reach the parent's context.
-	pi.on("message_end", (event) => {
-		const message = event.message as { role?: string; customType?: string; details?: Partial<NotifyDetails> };
-		if (message.role === "custom" && message.customType === NOTIFY_CUSTOM_TYPE && message.details?.jobId
-			&& message.details.status !== "running" && message.details.status !== "queued") {
-			steered.delete(message.details.jobId);
-			gate.markReported(message.details.jobId);
-		}
-	});
 	pi.on("turn_end", async (event, ctx) => {
 		const checkpoint = await checkpoints.turnEnd(event, ctx);
-		const take = turnInbox.length > 0 && event.outcome === "completed";
-		betweenTurns = inTurns && event.outcome === "completed";
-		if (!take) return checkpoint;
+		if (!turnInbox.length || event.outcome !== "completed") return checkpoint;
 		// The run continues even when this turn would have been its last, so the parent reads the results.
 		return { entries: [...(checkpoint?.entries ?? event.entries), ...resultEntries(turnInbox.splice(0))], continue: true };
 	});
@@ -378,7 +375,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		const events = pi.events;
 		if (events?.on) {
 			busyUnsubscribe = events.on("delegate:query-busy", (payload) => {
-				respondToBusyQuery(payload, shuttingDown || scheduler.active().length > 0 || scheduler.hasPendingHooks() || gate.hasPending() || turnInbox.length > 0 || steered.size > 0);
+				respondToBusyQuery(payload, shuttingDown || scheduler.active().length > 0 || scheduler.hasPendingHooks() || gate.hasPending() || turnInbox.length > 0);
 			});
 		}
 		bindUi(ctx);
@@ -481,9 +478,9 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		mode = undefined;
 		hasUI = false;
 		sessionCtx = undefined;
-		inRun = inTurns = betweenTurns = false;
+		inRun = inTurns = false;
 		turnInbox.length = 0;
-		steered.clear();
+		proposed.length = 0;
 		cards.clear();
 		origins.clear();
 	});
@@ -608,8 +605,8 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				// A kill reports here once the child is gone; a wrap-up reports through the completion message unless the job already ended.
 				let snap = kill ? await scheduler.wait(jobId, { signal }) : scheduler.get(jobId);
 				const pending = !isTerminal(snap);
-				// A steered result reaches the parent right after this tool call.
-				const reported = !pending && (gate.wasReported(snap.id) || steered.has(snap.id));
+				const branch = sessionBranch(ctx);
+				const reported = !pending && branch !== undefined && inBranch(branch, { jobId: snap.id, runId: snap.archive?.runId });
 				if (!pending && !reported) {
 					gate.consume(snap.id);
 					withdraw(snap.id);

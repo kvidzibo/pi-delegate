@@ -57,9 +57,10 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		return { handlers, tools, entries, notices, runs };
 	};
 	const [{ handlers, tools, entries, notices, runs }, headless] = withRoleModels({ review: "xai/grok-4.6", recon: "local-qwen38/qwen38-q4km" }, () => [instance(), instance()]);
+	const branch: any[] = []; // Entries Pi committed to the session.
 	const testCtx: any = { ...ctx, hasUI: true, isIdle: () => !busy,
 		ui: { ...ctx.ui, setWidget() {}, setStatus() {} },
-		sessionManager: { getSessionId: () => "result-probe", getSessionFile: () => undefined, getBranch: () => [] },
+		sessionManager: { getSessionId: () => "result-probe", getSessionFile: () => undefined, getBranch: () => branch },
 	};
 	const model = "xai/grok-4.6";
 	const success: ChildResult = { text: "Complete answer", model, exitCode: 0, stderrTail: "" };
@@ -234,8 +235,9 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 			assert.ok(!notices.some(notice => notice.details.jobId === job.details.jobId), "no follow-up for a busy parent");
 			return job;
 		};
-		const joined = (result: any, job: any, kept?: unknown) => {
+		const joined = (result: any, job: any, kept?: unknown, commit = true) => {
 			assert.equal(result.continue, true);
+			if (commit) branch.push(...result.entries);
 			assert.equal(result.entries.length, kept ? 2 : 1); if (kept) assert.equal(result.entries[0], kept);
 			assert.equal(result.entries.at(-1).type, "custom_message"); assert.equal(result.entries.at(-1).customType, NOTIFY_CUSTOM_TYPE);
 			assert.match(result.entries.at(-1).content, new RegExp(`^delegate ${job.details.jobId} done[\\s\\S]*Complete answer`));
@@ -246,29 +248,19 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		const kept = { type: "custom", customType: "kept" };
 		joined(await turnEnd("completed", [kept]), midRun, kept);
 		assert.equal(await turnEnd("completed"), undefined);
-		await handlers.get("turn_start")?.({}, testCtx);
 		const stopped = await halt({ jobId: midRun.details.jobId });
 		assert.equal(stopped.details.ok, true); assert.match(stopped.content[0].text, /result was already sent to you as a message/);
 		const collected = await finish();
 		assert.match((await halt({ jobId: collected.details.jobId })).content[0].text, /Complete answer/, "a queued result is not reported yet");
 		assert.equal(await turnEnd("completed"), undefined, "a stopped job's queued result is withdrawn");
-		// After the boundary, Pi's steering queue carries it to the next request.
-		const steeredJob = await (async () => {
-			const job = await launch();
-			runs.at(-1)!.resolve(success);
-			return job;
-		})();
-		const steer = await resultMessage(steeredJob.details.jobId);
-		assert.deepEqual(steer.options, { deliverAs: "steer" });
-		assert.match((await halt({ jobId: steeredJob.details.jobId })).content[0].text, /result was already sent to you as a message/);
-		await handlers.get("turn_start")?.({}, testCtx);
-		await handlers.get("message_end")?.({ message: { role: "custom", ...steer } }, testCtx); // Pi delivers it before the request
 		const lastTurn = await finish();
 		await handlers.get("agent_end")?.({}, testCtx);
 		joined(await handlers.get("agent_before_settle")!({ entries: [], outcome: "completed" }, testCtx), lastTurn);
-		// A run that ends in an error skips both boundaries: one message wakes its parent for all of them, as before.
+		// Results a later handler dropped or a failed run left are reported at settlement: one message wakes for all of them.
 		await handlers.get("agent_start")?.({}, { ...testCtx, signal: new AbortController().signal });
-		const failedRuns = [await finish(), await finish()];
+		const failedRuns = [await finish()];
+		joined(await turnEnd("completed"), failedRuns[0], undefined, false);
+		failedRuns.push(await finish());
 		assert.equal(await handlers.get("agent_before_settle")!({ entries: [], outcome: "error" }, testCtx), undefined);
 		await handlers.get("agent_settled")?.({ aborted: false }, testCtx);
 		assert.deepEqual((await resultMessage(failedRuns[0].details.jobId)).options, { triggerTurn: false });
@@ -314,7 +306,7 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 			assert.deepEqual(message.options, { deliverAs: "nextTurn" }, "interrupted results wait for the user's next prompt");
 		}
 		// The next prompt carries them; a stop then acknowledges instead of repeating.
-		await handlers.get("message_end")?.({ message: { role: "custom", ...(await resultMessage(completed.details.jobId)) } }, testCtx);
+		branch.push({ type: "custom_message", ...(await resultMessage(completed.details.jobId)) });
 		assert.match((await halt({ jobId: completed.details.jobId })).content[0].text, /result was already sent to you as a message/);
 		assert.equal(notices.filter(notice => notice.options.triggerTurn).length, wakeUps, "nothing restarts the parent after Esc");
 		assert.equal(cards(survivor)[0].data.stopReason, "aborted"); assert.equal(cards(queued)[0].data.stopReason, "aborted");

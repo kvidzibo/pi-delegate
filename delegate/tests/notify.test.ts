@@ -159,12 +159,8 @@ test("a busy parent mid-run takes results at its next turn, check-ins wait until
 		isBusy: () => true, canJoinTurn: () => true, current: id => snap({ id, status: "running" }), checkInMs: 1000, timers: timers.api });
 	gate.observe(snap());
 	gate.observe(snap({ id: "d0002", status: "running" }));
-	assert.equal(gate.wasReported("d0001"), false);
 	timers.flush();
 	assert.deepEqual(sent, [["d0001", "turn"]]);
-	assert.equal(gate.wasReported("d0001"), false, "reported only once the parent's context holds it");
-	gate.markReported("d0001");
-	assert.equal(gate.wasReported("d0001"), true);
 	timers.flush();
 	assert.deepEqual(sent, [["d0001", "turn"]], "the running job's check-in is deferred, not sent");
 	assert.equal(timers.pending, 1);
