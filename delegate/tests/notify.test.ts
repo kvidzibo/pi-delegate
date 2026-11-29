@@ -152,6 +152,39 @@ test("busy parent defers send until idle", () => {
 	assert.equal(sent.length, 1);
 });
 
+test("a busy parent mid-run takes results at its next turn, check-ins wait until idle", () => {
+	const sent: Array<[string, string]> = [];
+	const timers = fakeTimers();
+	const gate = new NotifyGate({ send: (payload, mode) => sent.push([payload.details.jobId, mode]), isLive: () => true,
+		isBusy: () => true, canJoinTurn: () => true, current: id => snap({ id, status: "running" }), checkInMs: 1000, timers: timers.api });
+	gate.observe(snap());
+	gate.observe(snap({ id: "d0002", status: "running" }));
+	timers.flush();
+	assert.deepEqual(sent, [["d0001", "turn"]]);
+	timers.flush();
+	assert.deepEqual(sent, [["d0001", "turn"]], "the running job's check-in is deferred, not sent");
+	assert.equal(timers.pending, 1);
+});
+
+test("a starting run or a boundary takes held results at once", () => {
+	const sent: Array<[string, string]> = [];
+	const timers = fakeTimers();
+	let joinable = false;
+	const gate = new NotifyGate({ send: (payload, mode) => sent.push([payload.details.jobId, mode]), isLive: () => true,
+		isBusy: () => true, canJoinTurn: () => joinable, timers: timers.api });
+	gate.observe(snap());
+	gate.observe(snap({ id: "d0002" }));
+	timers.flush();
+	assert.deepEqual(sent, [], "held while the run starts");
+	gate.flushHeld("start");
+	assert.deepEqual([...sent].sort(), [["d0001", "start"], ["d0002", "start"]]);
+	assert.equal(gate.hasPending(), false);
+	gate.observe(snap({ id: "d0003" }));
+	joinable = true;
+	gate.flushHeld();
+	assert.deepEqual(sent.at(-1), ["d0003", "turn"]);
+});
+
 test("consuming while the parent is busy suppresses the deferred notice", () => {
 	const sent: unknown[] = [];
 	const timers = fakeTimers();
@@ -176,18 +209,23 @@ test("consuming while the parent is busy suppresses the deferred notice", () => 
 });
 
 test("an interrupted parent gets results silently and no check-ins", () => {
-	const sent: Array<[string, boolean]> = [];
+	const sent: Array<[string, string]> = [];
 	const timers = fakeTimers();
-	const gate = new NotifyGate({ send: (payload, silent) => sent.push([payload.details.jobId, silent]), isLive: () => true, isBusy: () => true,
+	let busy = true;
+	const gate = new NotifyGate({ send: (payload, mode) => sent.push([payload.details.jobId, mode]), isLive: () => true, isBusy: () => busy,
 		current: () => snap({ status: "running" }), maxOutputBytes: 64, timers: timers.api });
 	gate.observe(snap({ status: "running" }));
 	gate.silence("d0001");
+	assert.equal(gate.isSilenced("d0001"), true);
 	assert.equal(timers.pending, 0);
 	gate.observe(snap({ status: "running" }));
 	assert.equal(timers.pending, 0);
 	gate.observe(snap({ status: "failed", failed: true, stopReason: "aborted", answer: "Cancelled" }));
 	timers.flush();
-	assert.deepEqual(sent, [["d0001", true]]);
+	assert.deepEqual(sent, [], "a run still unwinding or starting would miss a next-turn message");
+	busy = false;
+	timers.flush();
+	assert.deepEqual(sent, [["d0001", "silent"]]);
 	assert.match(buildNotifyPayload(snap({ answer: "x".repeat(200) }), 64).content, /\[truncated \d+ bytes\]/);
 });
 

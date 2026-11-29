@@ -57,9 +57,10 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		return { handlers, tools, entries, notices, runs };
 	};
 	const [{ handlers, tools, entries, notices, runs }, headless] = withRoleModels({ review: "xai/grok-4.6", recon: "local-qwen38/qwen38-q4km" }, () => [instance(), instance()]);
+	const branch: any[] = []; // Entries Pi committed to the session.
 	const testCtx: any = { ...ctx, hasUI: true, isIdle: () => !busy,
 		ui: { ...ctx.ui, setWidget() {}, setStatus() {} },
-		sessionManager: { getSessionId: () => "result-probe", getSessionFile: () => undefined, getBranch: () => [] },
+		sessionManager: { getSessionId: () => "result-probe", getSessionFile: () => undefined, getBranch: () => branch },
 	};
 	const model = "xai/grok-4.6";
 	const success: ChildResult = { text: "Complete answer", model, exitCode: 0, stderrTail: "" };
@@ -223,6 +224,49 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		const survivor = await launch(local), survivorRun = runs.at(-1)!;
 		assert.equal(await handlers.get("agent_before_settle")?.({ entries: [] }, testCtx), undefined);
 
+		// A busy parent takes results at its next completed turn boundary, even a final one, without a follow-up.
+		busy = true;
+		await handlers.get("agent_start")?.({}, { ...testCtx, signal: new AbortController().signal });
+		const finish = async () => {
+			const job = await launch();
+			runs.at(-1)!.resolve(success);
+			for (let i = 0; i < 100 && !cards(job).length; i++) await sleep(10);
+			await sleep(NOTIFY_HOLD_MS * 2);
+			assert.ok(!notices.some(notice => notice.details.jobId === job.details.jobId), "no follow-up for a busy parent");
+			return job;
+		};
+		const joined = (result: any, job: any, kept?: unknown) => {
+			assert.equal(result.continue, true);
+			branch.push(...result.entries);
+			assert.equal(result.entries.length, kept ? 2 : 1); if (kept) assert.equal(result.entries[0], kept);
+			assert.equal(result.entries.at(-1).type, "custom_message"); assert.equal(result.entries.at(-1).customType, NOTIFY_CUSTOM_TYPE);
+			assert.match(result.entries.at(-1).content, new RegExp(`^delegate ${job.details.jobId} done[\\s\\S]*Complete answer`));
+		};
+		const turnEnd = (outcome: string, entries: unknown[] = []) => handlers.get("turn_end")!({ entries, outcome }, testCtx);
+		const midRun = await finish();
+		assert.equal(await turnEnd("error"), undefined, "only a completed turn takes results");
+		const kept = { type: "custom", customType: "kept" };
+		joined(await turnEnd("completed", [kept]), midRun, kept);
+		assert.equal(await turnEnd("completed"), undefined);
+		const stopped = await halt({ jobId: midRun.details.jobId });
+		assert.equal(stopped.details.ok, true); assert.match(stopped.content[0].text, /result was already sent to you as a message/);
+		assert.match(stopped.details.answer, /already sent/, "the receipt does not show the answer again");
+		assert.equal(stopped.details.alreadySent, true);
+		const collected = await finish();
+		assert.match((await halt({ jobId: collected.details.jobId })).content[0].text, /Complete answer/, "a queued result is not reported yet");
+		assert.equal(await turnEnd("completed"), undefined, "a stopped job's queued result is withdrawn");
+		await handlers.get("agent_end")?.({}, testCtx);
+		const lastTurn = await finish(); // After agent_end the settle boundary still takes it.
+		joined(await handlers.get("agent_before_settle")!({ entries: [], outcome: "completed" }, testCtx), lastTurn);
+		// Results a failed run left are reported at settlement: one message wakes for all of them.
+		await handlers.get("agent_start")?.({}, { ...testCtx, signal: new AbortController().signal });
+		const failedRuns = [await finish(), await finish()];
+		assert.equal(await handlers.get("agent_before_settle")!({ entries: [], outcome: "error" }, testCtx), undefined);
+		await handlers.get("agent_settled")?.({ aborted: false }, testCtx);
+		assert.deepEqual((await resultMessage(failedRuns[0].details.jobId)).options, { triggerTurn: false });
+		assert.deepEqual((await resultMessage(failedRuns[1].details.jobId)).options, { deliverAs: "followUp", triggerTurn: true });
+		busy = false;
+
 		// A finished parent run leaves its children running.
 		busy = true;
 		const firstParent = new AbortController();
@@ -240,7 +284,7 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		runs.at(-1)!.resolve(success);
 		for (let i = 0; i < 100 && !cards(completed).length; i++) await sleep(10);
 		await sleep(NOTIFY_HOLD_MS * 2);
-		assert.ok(!notices.some(notice => notice.details.jobId === completed.details.jobId), "hold a completed job's result until the parent is idle");
+		assert.ok(!notices.some(notice => notice.details.jobId === completed.details.jobId), "a busy parent's result waits for its next turn");
 		const started = runs.length, wakeUps = notices.filter(notice => notice.options.triggerTurn).length;
 		const keybindings = new KeybindingsManager({ "app.interrupt": { defaultKeys: "escape" } });
 		const editor = new CustomEditor({ requestRender() {} } as any, {} as any, keybindings as any);
@@ -261,10 +305,25 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 			const message = await resultMessage(job.details.jobId);
 			assert.deepEqual(message.options, { deliverAs: "nextTurn" }, "interrupted results wait for the user's next prompt");
 		}
+		// The next prompt carries them; a stop then acknowledges instead of repeating.
+		branch.push({ type: "custom_message", ...(await resultMessage(completed.details.jobId)) });
+		assert.match((await halt({ jobId: completed.details.jobId })).content[0].text, /result was already sent to you as a message/);
 		assert.equal(notices.filter(notice => notice.options.triggerTurn).length, wakeUps, "nothing restarts the parent after Esc");
 		assert.equal(cards(survivor)[0].data.stopReason, "aborted"); assert.equal(cards(queued)[0].data.stopReason, "aborted");
 		assert.equal(cards(completed)[0].data.status, "done", "keep earlier completed outcomes");
 		assert.equal(runs.length, started, "queued jobs must be cancelled without starting");
+
+		// An abort after the run's turns, during retry backoff or compaction, never reaches the run signal.
+		await handlers.get("agent_start")?.({}, { ...testCtx, signal: new AbortController().signal });
+		await handlers.get("agent_end")?.({}, testCtx);
+		const late = await launch(), lateRun = runs.at(-1)!, ready = await launch();
+		runs.at(-1)!.resolve(success);
+		for (let i = 0; i < 100 && !cards(ready).length; i++) await sleep(10);
+		await sleep(NOTIFY_HOLD_MS * 2);
+		assert.ok(!notices.some(notice => notice.details.jobId === ready.details.jobId), "an idle session still settling does not wake the parent");
+		await handlers.get("agent_settled")?.({ aborted: true }, testCtx);
+		assert.equal(lateRun.input.signal?.aborted, true, "an aborted settle stops every child");
+		for (const job of [late, ready]) assert.deepEqual((await resultMessage(job.details.jobId)).options, { deliverAs: "nextTurn" });
 	} finally { await handlers.get("session_shutdown")?.(); }
 
 	// Without a UI nothing wakes an idle parent: its run stays open and continues with each result.
@@ -299,9 +358,11 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		await sleep(NOTIFY_HOLD_MS / 2);
 		parent.abort();
 		assert.equal(await Promise.race([interrupted, sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]), undefined);
-		// A run started before the dropped result's delivery must not be held on it forever.
+		// The next prompt's held run takes the interrupted job's result rather than leaving it for a later prompt.
 		await headless.handlers.get("agent_start")?.({}, { ...headlessCtx, signal: new AbortController().signal });
-		assert.equal(await Promise.race([settle([]), sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]), undefined);
+		const next: any = await Promise.race([settle([]), sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]);
+		assert.equal(next.continue, true); assert.match(next.entries[0].content, /^delegate \S+ failed \(aborted\)/);
+		assert.equal(await Promise.race([settle([]), sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]), undefined, "then nothing holds it");
 	} finally { await headless.handlers.get("session_shutdown")?.(); }
 	return { terminalContracts: true, pendingContracts: true, headlessHold: true, notificationConsumption: true, parentInterrupt: true, wrapPreservation: true, finalizationProgress: true, noModelCalls: true };
 }

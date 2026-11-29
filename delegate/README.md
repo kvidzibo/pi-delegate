@@ -266,11 +266,11 @@ Extensions may query delegate activity with `pi.events.emit('delegate:query-busy
 | Request wrap-up | `{ "jobId": "d0001" }` |
 | Kill | `{ "jobId": "d0001", "kill": true }` |
 
-- **Result:** when a child ends, one message carries its whole result to the parent and resumes it. A busy parent receives it once it is idle, one message per child. There is nothing to wait for, poll or collect.
-- **Modes:** with a UI (TUI, RPC) the message is a follow-up that starts a new turn. Without one (print, JSON) the parent's run stays open until every child has reported, continuing once per result.
+- **Result:** when a child ends, one message carries its whole result to the parent and resumes it. A busy parent receives it in the same run, after its current tool calls, and continues even if it was about to finish. After Esc it waits for the next prompt. There is nothing to wait for, poll or collect.
+- **Modes:** with a UI (TUI, RPC) an idle parent gets a follow-up that starts a new turn. Without one (print, JSON) the parent's run stays open until every child has reported, continuing once per result.
 - **Check-ins:** an idle parent receives a short status message for each child still running after 5 minutes, then every 5 minutes: elapsed and quiet time, recent tools and the current one. After a wrap-up request the interval is 1 minute. A busy parent is never interrupted.
 - **Wrap:** advisory. It asks the child to finish and report without interrupting its current turn or tools; wrapping a queued job cancels it. Silence alone does not prove a stall.
-- **Kill:** stops the child at once; its outcome is returned by `delegate_stop` itself, with no later message. Shutdown stops all outstanding jobs. The `hardTimeoutMs` setting limits runtime; `0` (default) disables it.
+- **Kill:** stops the child at once; its outcome is returned by `delegate_stop` itself, with no later message. A stop on a child whose result was already sent says so instead of repeating it. Shutdown stops all outstanding jobs. The `hardTimeoutMs` setting limits runtime; `0` (default) disables it.
 - **Parent interrupt:** **Esc interrupting the parent cancels all its running and queued delegates**, including jobs from earlier turns. Their results do not restart the parent: they join the context at the user's next prompt. Until child cleanup finishes, cancelled jobs retain capacity. Normal parent completion and dismissing a menu with Esc leave jobs running.
 - **Limits:** timer configuration must not exceed 2,147,483,647 ms.
 

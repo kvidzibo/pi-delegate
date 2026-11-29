@@ -20,6 +20,8 @@ export type NotifyDetails = {
 	status: string;
 	failed: boolean;
 	preview: string;
+	/** Archive run of the job: job IDs restart with each extension load. */
+	runId?: string;
 };
 
 export type NotifyPayload = {
@@ -29,8 +31,13 @@ export type NotifyPayload = {
 	details: NotifyDetails;
 };
 
-/** `silent` results join the context at the next user prompt without waking the parent. */
-export type NotifySend = (payload: NotifyPayload, silent: boolean) => void;
+/**
+ * `wake` resumes an idle parent; `turn` joins a busy parent's run once its current tool calls finish;
+ * `silent` joins the context at the next user prompt without waking the parent;
+ * `start` joins a run that is starting.
+ */
+export type NotifyMode = "wake" | "turn" | "silent" | "start";
+export type NotifySend = (payload: NotifyPayload, mode: NotifyMode) => void;
 
 export type NotifyTimers = {
 	setTimeout: (fn: () => void, ms: number) => unknown;
@@ -86,7 +93,7 @@ export function statusText(snap: JobSnapshot, now = Date.now()): string {
 }
 
 function notifyDetails(snap: JobSnapshot, status: string): NotifyDetails {
-	return { jobId: snap.id, kind: snap.kind, model: snap.model, status, failed: snap.failed, preview: notifyPreview(snap) };
+	return { jobId: snap.id, kind: snap.kind, model: snap.model, status, failed: snap.failed, preview: notifyPreview(snap), ...(snap.archive?.runId ? { runId: snap.archive.runId } : {}) };
 }
 
 /** Start of every marker the child runtime leaves where it cut an answer (policy.ts, answers.ts), itself possibly clipped. */
@@ -141,7 +148,7 @@ export function paintNotify(theme: ThemeFg, details: NotifyDetails, expanded = f
 export class NotifyGate {
 	private readonly consumed = new Set<string>();
 	private readonly sent = new Set<string>();
-	private readonly timers = new Map<string, unknown>();
+	private readonly timers = new Map<string, { timer: unknown; snap: JobSnapshot }>();
 	private readonly checkIns = new Map<string, { timer: unknown; wrapped: boolean }>();
 	private readonly silent = new Set<string>();
 	private readonly maxOutputBytes?: number;
@@ -151,6 +158,7 @@ export class NotifyGate {
 	private readonly send: NotifySend;
 	private readonly isLive: () => boolean;
 	private readonly isBusy: () => boolean;
+	private readonly canJoinTurn: () => boolean;
 	private readonly current: (id: string) => JobSnapshot | undefined;
 	private readonly timersApi: NotifyTimers;
 
@@ -158,6 +166,8 @@ export class NotifyGate {
 		send: NotifySend;
 		isLive: () => boolean;
 		isBusy?: () => boolean;
+		/** A busy parent is mid-run and can take a result after its current tool calls; omit to wait until idle. */
+		canJoinTurn?: () => boolean;
 		/** Latest snapshot for a check-in; omit to disable check-ins. */
 		current?: (id: string) => JobSnapshot | undefined;
 		maxOutputBytes?: number;
@@ -169,6 +179,7 @@ export class NotifyGate {
 		this.send = input.send;
 		this.isLive = input.isLive;
 		this.isBusy = input.isBusy ?? (() => false);
+		this.canJoinTurn = input.canJoinTurn ?? (() => false);
 		this.current = input.current ?? (() => undefined);
 		this.maxOutputBytes = input.maxOutputBytes;
 		this.holdMs = input.holdMs ?? NOTIFY_HOLD_MS;
@@ -210,6 +221,19 @@ export class NotifyGate {
 		this.clearCheckIn(id);
 	}
 
+	/** The parent was interrupted while this job was outstanding: its result must not wake the parent. */
+	isSilenced(id: string): boolean {
+		return this.silent.has(id);
+	}
+
+	/** Sends every finished result still held, now; `start` hands them all to a starting run. */
+	flushHeld(mode?: "start"): void {
+		for (const [id, held] of [...this.timers]) {
+			this.clearTimer(id);
+			this.flush(held.snap, mode);
+		}
+	}
+
 	/** True while a finished job's result still waits for delivery. */
 	hasPending(): boolean {
 		return this.timers.size > 0;
@@ -220,16 +244,21 @@ export class NotifyGate {
 		for (const id of [...this.checkIns.keys()]) this.clearCheckIn(id);
 	}
 
-	private flush(snap: JobSnapshot): void {
+	private flush(snap: JobSnapshot, start?: "start"): void {
 		if (this.consumed.has(snap.id) || this.sent.has(snap.id)) return;
 		if (!this.isLive()) return;
-		const silent = this.silent.has(snap.id);
-		if (!silent && this.busy()) {
-			this.arm(snap);
-			return;
+		let mode: NotifyMode = start ?? (this.silent.has(snap.id) ? "silent" : "wake");
+		if (!start && this.busy()) {
+			// A run under way, including one the user started after an interrupt, takes it at its next turn.
+			// Otherwise wait: a next-turn message sent while a run starts would miss that run.
+			if (!this.joinsTurn()) {
+				this.arm(snap);
+				return;
+			}
+			mode = "turn";
 		}
 		this.sent.add(snap.id);
-		this.deliver(buildNotifyPayload(snap, this.maxOutputBytes), silent);
+		this.deliver(buildNotifyPayload(snap, this.maxOutputBytes), mode);
 	}
 
 	private checkIn(id: string, wrapped: boolean): void {
@@ -242,12 +271,12 @@ export class NotifyGate {
 			return;
 		}
 		this.armCheckIn(id, snap.wrapped === true);
-		this.deliver(buildCheckInPayload(snap), false);
+		this.deliver(buildCheckInPayload(snap), "wake");
 	}
 
-	private deliver(payload: NotifyPayload, silent: boolean): void {
+	private deliver(payload: NotifyPayload, mode: NotifyMode): void {
 		try {
-			this.send(payload, silent);
+			this.send(payload, mode);
 		} catch {
 			/* stale session or sendMessage failure must not break the scheduler */
 		}
@@ -268,13 +297,13 @@ export class NotifyGate {
 
 	private arm(snap: JobSnapshot): void {
 		this.clearTimer(snap.id);
-		this.timers.set(
-			snap.id,
-			this.timersApi.setTimeout(() => {
+		this.timers.set(snap.id, {
+			snap,
+			timer: this.timersApi.setTimeout(() => {
 				this.timers.delete(snap.id);
 				this.flush(snap);
 			}, this.holdMs),
-		);
+		});
 	}
 
 	private busy(): boolean {
@@ -285,10 +314,18 @@ export class NotifyGate {
 		}
 	}
 
+	private joinsTurn(): boolean {
+		try {
+			return this.canJoinTurn();
+		} catch {
+			return false;
+		}
+	}
+
 	private clearTimer(id: string): void {
-		const timer = this.timers.get(id);
-		if (timer === undefined) return;
+		const held = this.timers.get(id);
+		if (held === undefined) return;
 		this.timers.delete(id);
-		this.timersApi.clearTimeout(timer);
+		this.timersApi.clearTimeout(held.timer);
 	}
 }
