@@ -223,13 +223,12 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	const deliver = (payload: NotifyPayload, mode: NotifyMode): void => {
 		if (mode === "turn") turnInbox.push(payload);
 		// Pi adds next-turn messages sent while a run starts to that run, after every before_agent_start handler.
-		else if (mode === "start") pi.sendMessage(payload, { deliverAs: "nextTurn" });
-		else if (hasUI) pi.sendMessage(payload, mode === "silent" ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
-		else {
-			// An interrupted run has no later turn to carry its results, but a later run may be held on this delivery.
-			if (mode === "wake") outbox.push(payload);
-			wakeHold();
-		}
+		// Without a UI a later prompt in the same process may still take a silenced result.
+		else if (mode === "start" || mode === "silent") pi.sendMessage(payload, { deliverAs: "nextTurn" });
+		else if (hasUI) pi.sendMessage(payload, { deliverAs: "followUp", triggerTurn: true });
+		else outbox.push(payload);
+		// A held headless run re-checks whether it still waits for anything.
+		if (!hasUI) wakeHold();
 		// A result parked for the user's next prompt no longer counts as busy.
 		if (mode === "silent") unconfirmed.delete(resultKey(payload.details));
 		else track(payload);
@@ -636,8 +635,10 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				// A kill reports here once the child is gone; a wrap-up reports through the completion message unless the job already ended.
 				let snap = kill ? await scheduler.wait(jobId, { signal }) : scheduler.get(jobId);
 				const pending = !isTerminal(snap);
-				const branch = sessionBranch(ctx);
-				const reported = !pending && branch !== undefined && inBranch(branch, { jobId: snap.id, runId: snap.archive?.runId });
+				// Reported: in the session, or already handed to Pi (a deferred wake-up cannot be withdrawn).
+				const job = { jobId: snap.id, runId: snap.archive?.runId }, branch = sessionBranch(ctx);
+				const queued = [...turnInbox, ...outbox].some(payload => payload.details.jobId === snap.id);
+				const reported = !pending && ((branch !== undefined && inBranch(branch, job)) || (unconfirmed.has(resultKey(job)) && !queued));
 				if (!pending && !reported) {
 					gate.consume(snap.id);
 					withdraw({ jobId: snap.id, runId: snap.archive?.runId });
