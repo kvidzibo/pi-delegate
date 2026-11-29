@@ -25,21 +25,41 @@ Models come only from role configuration, for every role including reviews: the 
 
 - Model choices match `/model`: scoped models first when a scope is set, with **Tab** switching between scoped and all available models.
 - Reasoning offers Pi's supported levels (including `xhigh`/`max` where supported); non-reasoning models offer only `off`.
-- Saves preserve the complete user overlay and reject disk conflicts, unavailable models and uncertain catalogues.
+- Saves write only the fields you edited, so the rest keep following shipped defaults. They preserve the complete user overlay and reject disk conflicts, unavailable models and uncertain catalogues.
 - Saves apply to future jobs in this session; queued and running jobs keep their acceptance-time policy. Other sessions need `/reload`.
 
 ### Manual configuration
 
-Add or override roles in `~/.pi/agent/delegate.json`, not in the installed package. [Shipped defaults](config.json) include the four starter roles and their full prompts. Replace `provider/model` with an available Pi model ID:
+Add or override roles in `~/.pi/agent/delegate.json`, not in the installed package. [Shipped defaults](config.json) include the four starter roles and their full system prompts. Replace `provider/model` with an available Pi model ID:
 
 ```json
 { "agents": {
-  "recon": { "prompt": "Inspect the requested paths without editing.\nCite file:line evidence." },
-  "writer": { "model": "provider/model", "prompt": "Write only the requested documentation. Report changed files." }
+  "recon": { "rules": ["For runtime evidence, give the executed command and what it showed."] },
+  "writer": { "model": "provider/model", "systemPrompt": "Write only the requested documentation. Report changed files.",
+    "parentGuideline": "Use delegate kind writer for documentation-only changes." }
 } }
 ```
 
-Role names match `[a-z][a-z0-9_-]{0,63}`. New roles require nonempty `model` and `prompt` strings; a prompt replaces the entire role system prompt.
+Role names match `[a-z][a-z0-9_-]{0,63}`. New roles require nonempty `model` and `systemPrompt` strings.
+
+#### Prompts and rules
+
+To adjust a role, add rules; replace its system prompt only when the shipped one does not fit.
+
+| Field | Level | Read by | Effect |
+|---|---|---|---|
+| `rules` | Role | That role's children | Added after the system prompt |
+| `childRules` | Top | Every child | Added after the system prompt, before the role's `rules` |
+| `systemPrompt` | Role | That role's children | Replaces the shipped system prompt, including its checklist, test permissions and review guidance |
+| `parentGuideline` | Role | Parent | Tells the parent when to use the role, while it is enabled. Replaces the shipped guideline; `""` removes it |
+| `parentGuidelines` | Top | Parent | Added after the built-in delegate guidelines |
+
+- Rule fields are arrays of nonempty strings, one rule each. A user array replaces the shipped one; the shipped arrays are empty.
+- A child sees its rules as a `<rules>` list between the system prompt and any response template. Repeats are dropped.
+- The parent sees guidelines as flat bullets in the `<rules>` section of Pi's system prompt, so each one must name `delegate` and the role it is about. The built-in guidelines describe how the tool works and cannot be replaced.
+- Children do not read `AGENTS.md`, skills or parent rules. Use `childRules` for anything every child must follow.
+
+#### Other role fields
 
 | Field | Default for a new role |
 |---|---|
@@ -54,6 +74,7 @@ Role names match `[a-z][a-z0-9_-]{0,63}`. New roles require nonempty `model` and
 - Omitted overlay fields inherit the existing role's values. Tool arrays replace rather than extend; shipped roles keep their explicit tool restrictions unless overridden.
 - `extensions: true` can execute installed/configured extension code and expose additional tools. Skills, prompt templates and context-file discovery always stay disabled.
 - Providers available only through parent extensions need separate child configuration or `extensions: true`.
+- Unsupported fields are ignored with a warning at session start that names them. A field renamed by an update is unsupported under its old name: recheck this section and the [migration notes](../MIGRATION.md).
 - Invalid configuration prevents loading. Manual edits require `/reload` or a restart; **reload stops outstanding children**. Accepted jobs keep their original prompt and policy.
 
 Delegation does not add `--offline` or change Pi's inherited `PI_OFFLINE` setting. Set `PI_OFFLINE=1` to suppress automatic networking such as model-catalogue refreshes; this does not block model requests or tools' network access.
@@ -215,7 +236,7 @@ These are task-text conventions, not tool arguments. File ownership limits edits
 
 The implementer runs fast checks while working and each slow suite once after its last code change, saving the output to a log file. Unless the task forbids commits, it first commits its task changes locally (never pushes) so the suite runs on a commit. It reports completed/remaining requirements, changed files, checks actually run with results, unrun checks with reasons, each slow suite's log path and commit, and concrete blocker evidence. Treat this as a child-reported checklist, not parent-verified correctness. The parent reruns fast checks and reuses a reported slow pass only when the saved log shows it, the working tree is clean and `HEAD` has the same tree as the reported commit. Forbid commits in the task when children share a worktree.
 
-Custom `prompt` overrides replace the shipped prompt and do not inherit its checklist, test permissions or review guidance.
+Custom `systemPrompt` overrides replace the shipped system prompt and do not inherit its checklist, test permissions or review guidance. Prefer [`rules`](#prompts-and-rules), which add to it.
 
 ## Reviews
 
@@ -285,6 +306,6 @@ Archive retention is indefinite. Keep archives private: they can contain sensiti
 
 ## Development
 
-Parent guidance lives in [index.ts](index.ts): always-needed rules in `promptGuidelines`, role rules only while the role is enabled, and situational hints in the results that need them. Do not repeat tool or parameter descriptions there; role prompts, models and tool policy live in [config.json](config.json). Keep role/model policy out of `AGENTS.md`.
+Parent guidance: always-needed rules live in `promptGuidelines` in [index.ts](index.ts), each role's rule in its `parentGuideline` in [config.json](config.json) (sent only while the role is enabled), and situational hints in the results that need them. Do not repeat tool or parameter descriptions there; role system prompts, models and tool policy live in [config.json](config.json). Keep role/model policy out of `AGENTS.md`.
 
 Test from the repository root with `node --test --experimental-strip-types delegate/tests/*.test.ts` and `npm run test:load`. The [implementation contract](SPEC.md) covers runtime changes; see [child-runtime](../child-runtime/README.md) for RPC and shared-capacity requirements.

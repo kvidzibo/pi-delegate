@@ -16,10 +16,13 @@ test("role response policy is snapshotted, formats instructions and returns answ
 	const scheduler = new JobScheduler({ maxConcurrent: 1, maxLocalConcurrent: 1, maxQueued: 4 });
 	t.after(async () => { await scheduler.shutdown(); accounting.close(); rmSync(root, { recursive: true, force: true }); });
 	const template = "| # | Severity | Finding | Resolution |\n|---|---|---|---|\n| 1 | High | <finding> | Fixed in `<commit>`; awaiting re-review |";
-	const agent: AgentConfig = { model: "hosted/mock", prompt: "Read-only review.", thinking: "off", tools: [], extensions: false };
-	assert.equal(agentPrompt(agent), agent.prompt);
-	assert.equal(agentPrompt({ ...agent, responseTemplate: " \n" }), agent.prompt);
+	const agent: AgentConfig = { model: "hosted/mock", systemPrompt: "Read-only review.", thinking: "off", tools: [], extensions: false };
+	assert.equal(agentPrompt(agent), agent.systemPrompt);
+	assert.equal(agentPrompt({ ...agent, responseTemplate: " \n" }), agent.systemPrompt);
 	assert.ok(agentPrompt({ ...agent, responseTemplate: template }).endsWith(template));
+	assert.equal(agentPrompt({ ...agent, rules: [] }, []), agent.systemPrompt);
+	assert.equal(agentPrompt({ ...agent, rules: ["Role rule.", "Global rule."], responseTemplate: template }, ["Global rule."]).replace(template, "<template>"),
+		"Read-only review.\n\n<rules>\n- Global rule.\n- Role rule.\n</rules>\n\n## Response format\nFollow this template for your final response. Treat placeholders as guidance, not facts; do not invent findings, resolutions or commit hashes.\n\n<template>");
 	for (const background of [false, true]) {
 		for (const [text, stopReason] of [["Review: 界", "stop"], ["Partial failure", "error"], ["", "stop"]]) {
 			let finish!: () => void;
@@ -52,7 +55,7 @@ test("only roles that name log_an_issue get the issue log, at the archived path 
 	const accounting = new Accounting(root);
 	const scheduler = new JobScheduler({ maxConcurrent: 1, maxLocalConcurrent: 1, maxQueued: 4 });
 	t.after(async () => { await scheduler.shutdown(); accounting.close(); rmSync(root, { recursive: true, force: true }); });
-	const agent: AgentConfig = { model: "hosted/mock", prompt: "Review.", thinking: "off", tools: ["read"], extensions: false };
+	const agent: AgentConfig = { model: "hosted/mock", systemPrompt: "Review.", thinking: "off", tools: ["read"], extensions: false };
 	for (const [tools, expected] of [[["read", "log_an_issue"], true], [["read"], false], [["*"], false]] as const) {
 		let issueLogPath: string | undefined;
 		const job = enqueueDelegate({ scheduler, accounting, agent: { ...agent, tools: [...tools] },
@@ -80,7 +83,7 @@ test("accepted speed applies only to supported models and is recorded for cards 
 	const scheduler = new JobScheduler({ maxConcurrent: 1, maxLocalConcurrent: 1, maxQueued: 4 });
 	t.after(async () => { await scheduler.shutdown(); accounting.close(); rmSync(root, { recursive: true, force: true }); });
 	for (const [model, expected] of [["openai-codex/gpt-6.1-terra", "fast"], ["openai/gpt-6.1-terra", undefined], ["hosted/mock", undefined]] as const) {
-		const agent: AgentConfig = { model, prompt: "Read-only.", thinking: "off", tools: [], extensions: false, speed: "fast" };
+		const agent: AgentConfig = { model, systemPrompt: "Read-only.", thinking: "off", tools: [], extensions: false, speed: "fast" };
 		let launched: unknown, recorded: unknown;
 		const job = enqueueDelegate({ scheduler, accounting, agent, onAccepted: archive => { recorded = archive.data.speed; },
 			identity: { kind: "recon", requestedModel: model, thinking: "off", cwd: root, parentSessionId: "test", toolCallId: "test" },
@@ -96,7 +99,7 @@ test("accepted speed applies only to supported models and is recorded for cards 
 });
 
 test("speed stays active only for ChatGPT-authenticated registry models", () => {
-	const agent: AgentConfig = { model: "openai-codex/gpt-6.2-sol", prompt: "Read-only.", thinking: "off", tools: [], extensions: false, speed: "fast" };
+	const agent: AgentConfig = { model: "openai-codex/gpt-6.2-sol", systemPrompt: "Read-only.", thinking: "off", tools: [], extensions: false, speed: "fast" };
 	const registry = (oauth: boolean, known = true) => ({
 		find: (provider: string, id: string) => known ? { provider, id } : undefined,
 		isUsingOAuth: (model: { provider: string; id: string }) => { assert.deepEqual(model, { provider: "openai-codex", id: "gpt-6.2-sol" }); return oauth; },
@@ -116,7 +119,7 @@ test("cards and archives share one generation-rate measurement", async (t) => {
 	t.after(async () => { await scheduler.shutdown(); accounting.close(); rmSync(root, { recursive: true, force: true }); });
 	let now = 0;
 	t.mock.method(Date, "now", () => now);
-	const agent: AgentConfig = { model: "hosted/mock", prompt: "p", thinking: "off", tools: [], extensions: false };
+	const agent: AgentConfig = { model: "hosted/mock", systemPrompt: "p", thinking: "off", tools: [], extensions: false };
 	const job = enqueueDelegate({ scheduler, accounting, agent,
 		identity: { kind: "review", requestedModel: agent.model, thinking: "off", cwd: root, parentSessionId: "test", toolCallId: "tg" },
 		task: "t", background: true, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },

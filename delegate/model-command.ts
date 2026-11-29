@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { BorderedLoader, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { assertKind, delegateConfigRevision, parseCompletionHook, resolveCheckpointAgent, saveCheckpointSettings, saveDelegatePatch, saveRolesSpeed, settingsConflict, type AgentConfig, type ConfigPaths, type DelegateConfig, type Kind } from "./config.ts";
@@ -13,10 +14,10 @@ const KEEP_EDITING = "Do not save", SAVE_ANYWAY = "Save anyway";
 export const ROLE_CHECK_TASK = "Reply with exactly: OK";
 export const ROLE_CHECK_TIMEOUT_MS = 120_000;
 
-/** Same launch settings as the role; a one-line prompt and no response contract or hook. */
+/** Same launch settings and rules as the role; a one-line prompt and no response contract or hook. */
 export function roleCheckAgent(agent: AgentConfig): AgentConfig {
 	return { enabled: true, model: agent.model, thinking: agent.thinking, tools: [...agent.tools], extensions: agent.extensions,
-		...(agent.speed ? { speed: agent.speed } : {}), prompt: "This is a connectivity check. Reply with the single word OK. Do not use tools." };
+		...(agent.speed ? { speed: agent.speed } : {}), ...(agent.rules ? { rules: [...agent.rules] } : {}), systemPrompt: "This is a connectivity check. Reply with the single word OK. Do not use tools." };
 }
 
 /** Whether a save changes how the role's child is launched, so a check can tell something new. */
@@ -259,7 +260,7 @@ export class ModelCommand {
 		const name = kind!;
 		const before = adding ? undefined : this.config.agents[name];
 		const draft: AgentConfig = before ? structuredClone(before)
-			: { enabled: true, model: "", thinking: "off", prompt: "", tools: [], extensions: false };
+			: { enabled: true, model: "", thinking: "off", systemPrompt: "", tools: [], extensions: false };
 		if (adding) {
 			const selected = await pickDelegateModel(ctx, name, "", models, scopedModels, signal);
 			if (signal.aborted || selected === undefined) return;
@@ -267,7 +268,7 @@ export class ModelCommand {
 			const prompt = await ctx.ui.editor(`Prompt for ${name}`, "");
 			if (signal.aborted || prompt === undefined) return;
 			if (!prompt.trim()) throw new Error("Prompt must not be blank.");
-			draft.prompt = prompt;
+			draft.systemPrompt = prompt;
 		}
 		while (!signal.aborted) {
 			const model = ctx.modelRegistry.getAll().find(item => modelId(item) === draft.model);
@@ -282,7 +283,7 @@ export class ModelCommand {
 				{ id: "speed", label: "Speed", description: `OpenAI Codex service tier with ChatGPT sign-in. Fast and Ultrafast use more plan allowance; Ultrafast needs an eligible plan.${speedNote}`, currentValue: speed, values: speeds.includes(speed) ? speeds : [...speeds, speed] },
 				{ id: "tools", label: "Tools", currentValue: draft.tools.join(", ") || "none" },
 				{ id: "extensions", label: "Extensions", description: "Allow configured extension/MCP discovery. Not a sandbox.", currentValue: draft.extensions ? "yes" : "no", values: ["no", "yes"] },
-				{ id: "prompt", label: "Prompt (multiline)", currentValue: `${draft.prompt.split("\n").length} lines · ≈${Math.ceil(draft.prompt.length / 4)} tokens` },
+				{ id: "prompt", label: "Prompt (multiline)", currentValue: `${draft.systemPrompt.split("\n").length} lines · ≈${Math.ceil(draft.systemPrompt.length / 4)} tokens` },
 				{ id: "responseTemplate", label: "Response template", description: "Free-form text. Empty disables. No placeholder processing.", currentValue: draft.responseTemplate?.trim() ? `${draft.responseTemplate.split("\n").length} lines · ≈${Math.ceil(draft.responseTemplate.length / 4)} tokens` : "disabled" },
 				{ id: "completionHook", label: "Completion hook", description: "Runs with full user permissions, also on failure/cancellation. JSON object; empty disables.", currentValue: draft.completionHook == null ? "disabled" : "configured" },
 				{ id: "save", label: "Save role", currentValue: "" },
@@ -304,9 +305,9 @@ export class ModelCommand {
 				const selected = await ctx.ui.select(`Reasoning for ${name}`, levels, { signal });
 				if (selected) draft.thinking = selected as AgentConfig["thinking"];
 			} else if (action === "prompt") {
-				const prompt = await ctx.ui.editor(`Prompt for ${name}`, draft.prompt);
+				const prompt = await ctx.ui.editor(`Prompt for ${name}`, draft.systemPrompt);
 				if (signal.aborted) return;
-				if (prompt !== undefined) draft.prompt = prompt;
+				if (prompt !== undefined) draft.systemPrompt = prompt;
 			} else if (action === "responseTemplate") {
 				const template = await ctx.ui.editor(`Response template for ${name} (empty disables)`, draft.responseTemplate ?? "");
 				if (signal.aborted) return;
@@ -346,9 +347,11 @@ export class ModelCommand {
 				if (ctx.modelRegistry.getError()) throw new Error("Model catalogue is uncertain; settings were not changed.");
 				const latest = ctx.modelRegistry.getAvailable().find(item => modelId(item) === draft.model);
 				if (!latest || !getSupportedThinkingLevels(latest).includes(draft.thinking)) throw new Error("Choose an available model and supported reasoning level before saving.");
-				if (!draft.prompt.trim()) throw new Error("Prompt must not be blank.");
+				if (!draft.systemPrompt.trim()) throw new Error("Prompt must not be blank.");
 				if (!await this.verify(ctx, name, before, draft, signal)) continue;
-				this.persist(name, before, draft);
+				// Save only what was edited: an unchanged field keeps following the shipped default and its updates.
+				this.persist(name, before, before ? Object.fromEntries(Object.entries(draft)
+					.filter(([field, value]) => !isDeepStrictEqual(value, before[field as keyof AgentConfig]))) : draft);
 				this.config.agents[name] = { ...draft, tools: [...draft.tools] };
 				// Role names and enabled-role guidance live in the registered tool declaration.
 				if (adding || (before?.enabled !== false) !== (draft.enabled !== false)) this.onRolesChanged?.();

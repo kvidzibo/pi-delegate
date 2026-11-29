@@ -2,6 +2,13 @@
 
 After any update, finish outstanding jobs, then `/reload`. Keep `~/.pi/agent/delegate.json` and existing archives: no data conversion or deletion is required, apart from the [legacy settings](#removed-features-and-legacy-settings) below.
 
+## 0.47.0: `systemPrompt`, added rules and unsupported-field warnings
+
+- **Renamed:** the role field `prompt` is now `systemPrompt`. Rename it in `~/.pi/agent/delegate.json`. Until you do, a shipped role falls back to its shipped system prompt, and a custom role fails to load because it has none.
+- **Unsupported fields warn:** fields this version does not read are still ignored, but each session start now names them. This includes `prompt` and settings removed by earlier versions.
+- **Rules:** `rules` (per role) and `childRules` (every child) add to a system prompt instead of replacing it. If your `systemPrompt` is a copy of the shipped one with a few changes, drop it and keep only the changes as `rules`, so the role follows shipped updates.
+- **Parent guidance:** each shipped role's "when to use" rule moved into its `parentGuideline`, which you can replace or set on custom roles. `parentGuidelines` adds general ones. See [Prompts and rules](delegate/README.md#prompts-and-rules).
+
 ## 0.46.0: issue log replaces response schemas
 
 Response schemas are removed. A role can no longer force JSON output; roles that need structured findings use the new `log_an_issue` tool instead.
@@ -42,7 +49,7 @@ The MCP server, executable, tools/resources and private operator settings API ar
 ## Removed features and legacy settings
 
 - Repository snapshot capture and safety audits are removed. Role `offline` and `context` keys and legacy `snapshots` configuration are ignored and preserved on saves. Stored snapshots are not deleted; remove them manually if no longer needed.
-- `docs` is an ordinary custom role: old `agents.docs` entries need a `prompt` or must be removed.
+- `docs` is an ordinary custom role: old `agents.docs` entries need a `systemPrompt` or must be removed.
 - Automatic diff/full-file context preparation and `base`/`head` job arguments are unsupported; supply context in the task.
 - Execution/headroom guard APIs are retired; stale `execution` options are refused. Existing archive metadata remains readable.
 - The savings-profile generation runner and prompt-evaluation tooling are no longer included; existing profiles still work.

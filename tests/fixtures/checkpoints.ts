@@ -11,7 +11,7 @@ import { CHECKPOINT_MESSAGE } from "../../delegate/checkpoints.ts";
 /** Installed-loader probe: real scheduler, accounting and native settings; synthetic workers only. */
 export async function checkpointsProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) {
 	const userPath = join(getAgentDir(), "delegate.json");
-	const role = { model: "test/advisor", prompt: "Give bounded advice.", thinking: "off", tools: [], extensions: false };
+	const role = { model: "test/advisor", systemPrompt: "Give bounded advice.", thinking: "off", tools: [], extensions: false };
 	const overlay = { defaultTimeoutMs: 1000, checkpoints: { enabled: true, interval: 10 }, agents: { goldfish: role } };
 	writeFileSync(userPath, JSON.stringify(overlay));
 	const oldSkip = process.env.PI_DELEGATE_SKIP_USER_CONFIG;

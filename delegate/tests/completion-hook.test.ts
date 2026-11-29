@@ -26,7 +26,7 @@ process.stdin.on('end', () => {
 	const accounting = new Accounting(join(root, "archive"));
 	const scheduler = new JobScheduler({ maxConcurrent: 1, maxLocalConcurrent: 1, maxQueued: 8 });
 	t.after(async () => { await scheduler.shutdown(); accounting.close(); rmSync(root, { recursive: true, force: true }); });
-	const agent: AgentConfig = { model: "hosted/mock", prompt: "Review.", tools: [], extensions: false, thinking: "high",
+	const agent: AgentConfig = { model: "hosted/mock", systemPrompt: "Review.", tools: [], extensions: false, thinking: "high",
 		completionHook: { command: [process.execPath, script, log, "$(touch never); literal"], timeoutMs: 2000 } };
 	const spawn = (role: string, policy: AgentConfig = agent, runner: Parameters<typeof enqueueDelegate>[0]["childRunner"] = async () => ({ text: "done", exitCode: 0, stderrTail: "", stopReason: "stop" })) => enqueueDelegate({
 		scheduler, accounting, agent: policy,

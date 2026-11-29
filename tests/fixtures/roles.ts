@@ -47,7 +47,7 @@ export async function rolesProbe(ctx: ExtensionCommandContext) {
 			editor: async (_title: string, prefill: string) => {
 				edits++;
 				if (edits === 1) { assert.equal(prefill, ""); return "Write documents.\nKeep scope."; }
-				if (edits === 2) { assert.equal(prefill, config.agents.recon.prompt); return "New recon prompt.\nSecond line."; }
+				if (edits === 2) { assert.equal(prefill, config.agents.recon.systemPrompt); return "New recon prompt.\nSecond line."; }
 				if (edits === 3) { assert.equal(prefill, ""); return "  Summary:\n{{literal}}\n"; }
 				assert.equal(prefill, "  Summary:\n{{literal}}\n");
 				return edits === 4 ? undefined : "";
@@ -118,12 +118,12 @@ export async function rolesProbe(ctx: ExtensionCommandContext) {
 	assert.deepEqual(refreshed, ["recon,implement,review,oracle,writer", "recon,implement,review,oracle", "implement,review,oracle"], "Added, enabled and disabled roles refresh the native tool declaration after acceptance");
 	assert.equal(screen, actions.length);
 	assert.equal(resizedTools, true);
-	assert.deepEqual(created, { enabled: true, model: "test/available", thinking: "off", prompt: "Write documents.\nKeep scope.", tools: [], extensions: false });
+	assert.deepEqual(created, { enabled: true, model: "test/available", thinking: "off", systemPrompt: "Write documents.\nKeep scope.", tools: [], extensions: false });
 	assert.deepEqual(config.agents.writer, { ...created, enabled: false }, "Newly created roles remain editable without reload");
 	assert.equal(config.agents.recon.enabled, false);
 	assert.equal(config.agents.recon.extensions, true);
 	assert.deepEqual(config.agents.recon.tools, ["read"]);
-	assert.equal(config.agents.recon.prompt, "New recon prompt.\nSecond line.");
+	assert.equal(config.agents.recon.systemPrompt, "New recon prompt.\nSecond line.");
 	assert.equal(config.agents.recon.responseTemplate, "  Summary:\n{{literal}}\n");
 	assert.equal(config.agents.recon.speed, "standard", "Speed resets after switching to a model without Codex tiers");
 	let saved = JSON.parse(readFileSync(paths.userPath, "utf8"));
@@ -133,6 +133,7 @@ export async function rolesProbe(ctx: ExtensionCommandContext) {
 	assert.equal(saved.agents.recon.note, "keep");
 	assert.equal(saved.agents.recon.responseTemplate, config.agents.recon.responseTemplate);
 	assert.equal(saved.agents.recon.speed, "standard");
+	assert.equal("parentGuideline" in saved.agents.recon, false, "Unedited fields are not pinned, so they keep following shipped defaults");
 	assert.deepEqual(loadDelegateConfig(paths).agents.recon, config.agents.recon);
 	// Cancelling the editor preserves its prefill; clearing and toggling remain draft-only on Back.
 	const savedRole = structuredClone(config.agents.recon);
@@ -185,7 +186,7 @@ export async function rolesProbe(ctx: ExtensionCommandContext) {
 	assert.equal(loadDelegateConfig(paths).agents.recon.completionHook, null);
 	saved = JSON.parse(readFileSync(paths.userPath, "utf8"));
 	await accepted.run({ id: "queued" }, new AbortController().signal, () => {}, () => {});
-	assert.equal(archivedPrompt, original.prompt);
+	assert.equal(archivedPrompt, original.systemPrompt);
 	assert.equal(launched.model, original.model);
 	assert.equal(launched.thinking, original.thinking);
 	assert.equal(launched.extensions, original.extensions);
