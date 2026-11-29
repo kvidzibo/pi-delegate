@@ -385,8 +385,8 @@ function mergeOverlay(base: DelegateConfig, extra: Record<string, unknown>, path
 		agents: { ...base.agents },
 		localAlternatives: extra.localAlternatives ?? base.localAlternatives,
 		calibrationProfiles: extra.calibrationProfiles ?? base.calibrationProfiles,
-		childRules: extra.childRules ?? base.childRules,
-		parentGuidelines: extra.parentGuidelines ?? base.parentGuidelines,
+		childRules: extra.childRules === undefined ? base.childRules : extra.childRules,
+		parentGuidelines: extra.parentGuidelines === undefined ? base.parentGuidelines : extra.parentGuidelines,
 	};
 	if (extra.agents !== undefined) {
 		if (!extra.agents || typeof extra.agents !== "object" || Array.isArray(extra.agents)) {

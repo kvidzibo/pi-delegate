@@ -427,7 +427,7 @@ test("rules and parent guidance are added from config; shipped roles keep their 
 	assert.equal(merged.agents.review.parentGuideline, "");
 	assert.equal(merged.agents.scout.parentGuideline, "Use delegate kind scout for maps.");
 	assert.equal(mergeDelegateConfig(merged, { agents: { recon: { rules: [] } } }, "overlay.json").agents.recon.rules, undefined);
-	for (const bad of ["rule", [""], [1], {}]) {
+	for (const bad of [null, "rule", [""], [1], {}]) {
 		assert.throws(() => mergeDelegateConfig(base, { childRules: bad }, "bad"), /childRules \(array of non-empty strings\)/);
 		assert.throws(() => mergeDelegateConfig(base, { parentGuidelines: bad }, "bad"), /parentGuidelines \(array of non-empty strings\)/);
 		assert.throws(() => mergeDelegateConfig(base, { agents: { recon: { rules: bad } } }, "bad"), /rules \(array of non-empty strings\)/);

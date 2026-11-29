@@ -49,7 +49,7 @@ The MCP server, executable, tools/resources and private operator settings API ar
 ## Removed features and legacy settings
 
 - Repository snapshot capture and safety audits are removed. Role `offline` and `context` keys and legacy `snapshots` configuration are ignored and preserved on saves. Stored snapshots are not deleted; remove them manually if no longer needed.
-- `docs` is an ordinary custom role: old `agents.docs` entries need a `prompt` or must be removed.
+- `docs` is an ordinary custom role: old `agents.docs` entries need a `systemPrompt` or must be removed.
 - Automatic diff/full-file context preparation and `base`/`head` job arguments are unsupported; supply context in the task.
 - Execution/headroom guard APIs are retired; stale `execution` options are refused. Existing archive metadata remains readable.
 - The savings-profile generation runner and prompt-evaluation tooling are no longer included; existing profiles still work.
