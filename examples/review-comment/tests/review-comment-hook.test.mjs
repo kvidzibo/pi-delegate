@@ -130,6 +130,7 @@ test('automatic review hook records archived acceptance context and terminal rev
     assert.deepEqual(wrapped.input.limits, ['The parent asked the reviewer to wrap up early; coverage may be partial.', 'Delegate runtime limitation: unanswered-wrap.']);
     assert.match(readFileSync(comment, 'utf8').split('<details><summary>Review')[0], /\*\*Limits:\*\*[\s\S]*wrap up early/);
     accept(completion([low], { wrapRequested: true }), 'changes_required', '1 low', 'required (the review may be partial; rerun it)');
+    accept(completion([], { wrapRequested: null, outcome: null, stopReason: null }), 'clean', '0', 'not required');
     archive({ ...context, validation: [] });
     assert.deepEqual(accept(completion([], { wrapRequested: true }), 'incomplete', '0', 'required (the review may be partial; rerun it)').input.limits,
       ['Parent validation is missing, failed or inconclusive.', 'The parent asked the reviewer to wrap up early; coverage may be partial.'], 'independent gaps are all listed');

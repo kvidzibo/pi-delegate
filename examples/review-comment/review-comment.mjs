@@ -307,7 +307,7 @@ function completionHook(payload) {
   const outcome = payload.outcome ?? { limitations: [] };
   requireThat(typeof outcome === 'object' && !Array.isArray(outcome), 'hook: invalid outcome');
   strings(outcome.limitations, 'outcome limitations');
-  requireThat(payload.wrapRequested === undefined || typeof payload.wrapRequested === 'boolean', 'hook: invalid wrapRequested');
+  requireThat(payload.wrapRequested == null || typeof payload.wrapRequested === 'boolean', 'hook: invalid wrapRequested');
   const partial = done && (payload.wrapRequested === true || outcome.limitations.length > 0);
   if (payload.wrapRequested) input.limits.push('The parent asked the reviewer to wrap up early; coverage may be partial.');
   input.limits.push(...outcome.limitations.map(limit => `Delegate runtime limitation: ${limit}.`));
