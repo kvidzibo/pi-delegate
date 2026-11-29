@@ -221,7 +221,10 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	let releaseHold: (() => void) | undefined;
 	const wakeHold = (): void => { releaseHold?.(); releaseHold = undefined; };
 	const deliver = (payload: NotifyPayload, mode: NotifyMode): void => {
+		// A held headless run is the user's latest prompt: it takes every result, silenced ones too.
+		const held = !hasUI && holding && !interrupted && mode !== "start";
 		if (mode === "turn") turnInbox.push(payload);
+		else if (held) outbox.push(payload);
 		// Pi adds next-turn messages sent while a run starts to that run, after every before_agent_start handler.
 		// Without a UI a later prompt in the same process may still take a silenced result.
 		else if (mode === "start" || mode === "silent") pi.sendMessage(payload, { deliverAs: "nextTurn" });
@@ -230,7 +233,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		// A held headless run re-checks whether it still waits for anything.
 		if (!hasUI) wakeHold();
 		// A result parked for the user's next prompt no longer counts as busy.
-		if (mode === "silent") unconfirmed.delete(resultKey(payload.details));
+		if (mode === "silent" && !held) unconfirmed.delete(resultKey(payload.details));
 		else track(payload);
 	};
 	const parentBusy = (): boolean => {
@@ -242,7 +245,8 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	};
 	const gate = new NotifyGate({
 		isLive: () => !shuttingDown && (!hasUI || typeof pi.sendMessage === "function"),
-		isBusy: () => hasUI ? inRun || parentBusy() : !holding,
+		// Without a UI only a held run, or an idle session between prompts, takes a result at once.
+		isBusy: () => hasUI ? inRun || parentBusy() : !holding && (inRun || parentBusy() || sessionCtx === undefined),
 		canJoinTurn: () => inTurns,
 		current: (id) => scheduler.list().find(snap => snap.id === id),
 		maxOutputBytes: config.maxOutputBytes,
@@ -288,7 +292,10 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		else parentSignal?.addEventListener("abort", onParentAbort, { once: true });
 	});
 	// A starting run carries every finished result still held, from its first request.
-	pi.on("before_agent_start", () => { gate.flushHeld("start"); });
+	pi.on("before_agent_start", () => {
+		gate.flushHeld("start");
+		for (const payload of outbox.splice(0)) deliver(payload, "start");
+	});
 	// agent_before_settle still takes results that finish after agent_end.
 	pi.on("agent_settled", (event) => {
 		inTurns = false;

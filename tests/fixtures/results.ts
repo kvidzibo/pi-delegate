@@ -358,9 +358,11 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		await sleep(NOTIFY_HOLD_MS / 2);
 		parent.abort();
 		assert.equal(await Promise.race([interrupted, sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]), undefined);
-		// A run started before the dropped result's delivery must not be held on it forever.
+		// The next prompt's held run takes the interrupted job's result rather than leaving it for a later prompt.
 		await headless.handlers.get("agent_start")?.({}, { ...headlessCtx, signal: new AbortController().signal });
-		assert.equal(await Promise.race([settle([]), sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]), undefined);
+		const next: any = await Promise.race([settle([]), sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]);
+		assert.equal(next.continue, true); assert.match(next.entries[0].content, /^delegate \S+ failed \(aborted\)/);
+		assert.equal(await Promise.race([settle([]), sleep(NOTIFY_HOLD_MS * 10).then(() => "held")]), undefined, "then nothing holds it");
 	} finally { await headless.handlers.get("session_shutdown")?.(); }
 	return { terminalContracts: true, pendingContracts: true, headlessHold: true, notificationConsumption: true, parentInterrupt: true, wrapPreservation: true, finalizationProgress: true, noModelCalls: true };
 }
