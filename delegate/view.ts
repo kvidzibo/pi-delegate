@@ -63,7 +63,7 @@ function statusLine(state: RowState): { color: string; text: string } {
 		return reason === "aborted" ? { color: "muted", text: "○ Cancelled" }
 			: { color: "error", text: `✗ Failed${reason ? ` — ${reason}` : ""}` };
 	}
-	if (d.status === "done" || (!state.isPartial && !d.status)) return { color: "muted", text: "○ Finished" };
+	if (d.status === "done" || (!state.isPartial && !d.status)) return { color: "success", text: "✓ Finished" };
 	if (d.historical) return { color: "muted", text: "○ Historical job — live status unavailable" };
 	if (state.live && !state.pinned) return { color: "muted", text: "○ Accepted — card pinned above editor" };
 	if (d.status === "queued") {
