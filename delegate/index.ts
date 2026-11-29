@@ -174,6 +174,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	let hasUI = false;
 	let shuttingDown = false;
 	let sessionCtx: { isIdle?: () => boolean } | undefined;
+	let branchCtx: { sessionManager?: { getBranch?: () => readonly unknown[] } } | undefined;
 
 	let boardTimer: ReturnType<typeof setInterval> | undefined;
 	const paintBoard = (): void => {
@@ -194,18 +195,24 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	const turnInbox: NotifyPayload[] = [];
 	// From a run's start until delegate has seen it settle: an abort is handled before anything wakes the parent.
 	let inRun = false, inTurns = false;
-	// Results handed to a boundary wait for Pi to commit them once every handler has run.
-	let committing = false;
-	// A result handed to a starting run is appended with that run's first messages, after its first turn starts.
-	let starting = false;
-	const resultEntries = (payloads: NotifyPayload[]) => {
-		committing = true;
-		return payloads.map(payload => ({ type: "custom_message" as const, ...payload }));
+	const resultEntries = (payloads: NotifyPayload[]) => payloads.map(payload => ({ type: "custom_message" as const, ...payload }));
+	// Results sent toward the parent's context until the session branch shows them; next-prompt results excepted.
+	const unconfirmed = new Map<string, NotifyDetails>();
+	const resultKey = (details: { jobId: string; runId?: string }) => `${details.jobId}\0${details.runId ?? ""}`;
+	const track = (payload: NotifyPayload): void => {
+		const { status } = payload.details;
+		if (status !== "running" && status !== "queued") unconfirmed.set(resultKey(payload.details), payload.details);
+	};
+	const awaitingDelivery = (): boolean => {
+		const branch = unconfirmed.size ? sessionBranch(branchCtx) : undefined;
+		if (branch) for (const [key, details] of unconfirmed) if (inBranch(branch, details)) unconfirmed.delete(key);
+		return unconfirmed.size > 0;
 	};
 	/** A result the parent collects itself must not also arrive as a message. */
-	const withdraw = (id: string): void => {
+	const withdraw = (job: { jobId: string; runId?: string }): void => {
+		unconfirmed.delete(resultKey(job));
 		for (const queue of [turnInbox, outbox]) {
-			const index = queue.findIndex(payload => payload.details.jobId === id);
+			const index = queue.findIndex(payload => payload.details.jobId === job.jobId);
 			if (index >= 0) queue.splice(index, 1);
 		}
 	};
@@ -216,15 +223,14 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	const deliver = (payload: NotifyPayload, mode: NotifyMode): void => {
 		if (mode === "turn") turnInbox.push(payload);
 		// Pi adds next-turn messages sent while a run starts to that run, after every before_agent_start handler.
-		else if (mode === "start") {
-			starting = true;
-			pi.sendMessage(payload, { deliverAs: "nextTurn" });
-		} else if (hasUI) pi.sendMessage(payload, mode === "silent" ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
+		else if (mode === "start") pi.sendMessage(payload, { deliverAs: "nextTurn" });
+		else if (hasUI) pi.sendMessage(payload, mode === "silent" ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
 		else {
 			// An interrupted run has no later turn to carry its results, but a later run may be held on this delivery.
 			if (mode === "wake") outbox.push(payload);
 			wakeHold();
 		}
+		if (mode !== "silent") track(payload);
 	};
 	const parentBusy = (): boolean => {
 		try {
@@ -276,7 +282,6 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		detachParentAbort();
 		interrupted = false;
 		inRun = inTurns = true;
-		committing = false;
 		parentSignal = ctx.signal;
 		if (parentSignal?.aborted) onParentAbort();
 		else parentSignal?.addEventListener("abort", onParentAbort, { once: true });
@@ -284,8 +289,6 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	// A starting run carries every finished result still held, from its first request.
 	pi.on("before_agent_start", () => { gate.flushHeld("start"); });
 	// agent_before_settle still takes results that finish after agent_end.
-	pi.on("agent_end", () => { committing = starting = false; });
-	pi.on("turn_start", () => { committing = false; });
 	pi.on("agent_settled", (event) => {
 		inTurns = false;
 		// An abort during retry backoff or compaction after a run's turns never reaches that run's signal.
@@ -293,7 +296,6 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		detachParentAbort();
 		checkpoints.settled();
 		// Results no boundary took, as after Esc or an error, are reported as for an idle or interrupted parent.
-		committing = starting = false;
 		const leftovers = turnInbox.splice(0);
 		const waking = leftovers.filter(payload => !interrupted && !gate.isSilenced(payload.details.jobId));
 		for (const payload of leftovers) {
@@ -303,14 +305,15 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		waking.forEach((payload, index) => {
 			// One wake-up carries them all: each waking message would start its own run after settling.
 			try {
-				if (hasUI && index < waking.length - 1) pi.sendMessage(payload, { triggerTurn: false });
-				else deliver(payload, "wake");
+				if (hasUI && index < waking.length - 1) {
+					pi.sendMessage(payload, { triggerTurn: false });
+					track(payload);
+				} else deliver(payload, "wake");
 			} catch { /* stale session */ }
 		});
 		inRun = false;
 	});
 	pi.on("turn_end", async (event, ctx) => {
-		starting = false;
 		const checkpoint = await checkpoints.turnEnd(event, ctx);
 		gate.flushHeld(); // A short turn must not outrun a held result.
 		if (!turnInbox.length || event.outcome !== "completed") return checkpoint;
@@ -338,11 +341,12 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		return { entries: [...event.entries, ...resultEntries(outbox.splice(0))], continue: true };
 	});
 
-	const bindUi = (ctx: { ui?: BoardUi; mode?: string; hasUI?: boolean; isIdle?: () => boolean }): void => {
+	const bindUi = (ctx: { ui?: BoardUi; mode?: string; hasUI?: boolean; isIdle?: () => boolean; sessionManager?: { getBranch?: () => readonly unknown[] } }): void => {
 		if (ctx.ui && typeof ctx.ui.setWidget === "function") ui = ctx.ui;
 		if (ctx.mode) mode = ctx.mode;
 		if (typeof ctx.hasUI === "boolean") hasUI = ctx.hasUI;
 		if (typeof ctx.isIdle === "function") sessionCtx = ctx;
+		if (ctx.sessionManager) branchCtx = ctx;
 	};
 
 	if (typeof pi.registerMessageRenderer === "function") {
@@ -393,7 +397,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		const events = pi.events;
 		if (events?.on) {
 			busyUnsubscribe = events.on("delegate:query-busy", (payload) => {
-				respondToBusyQuery(payload, shuttingDown || scheduler.active().length > 0 || scheduler.hasPendingHooks() || gate.hasPending() || turnInbox.length > 0 || committing || starting);
+				respondToBusyQuery(payload, shuttingDown || scheduler.active().length > 0 || scheduler.hasPendingHooks() || gate.hasPending() || turnInbox.length > 0 || awaitingDelivery());
 			});
 		}
 		bindUi(ctx);
@@ -495,10 +499,10 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		ui = undefined;
 		mode = undefined;
 		hasUI = false;
-		sessionCtx = undefined;
+		sessionCtx = branchCtx = undefined;
 		inRun = inTurns = false;
 		turnInbox.length = 0;
-		committing = starting = false;
+		unconfirmed.clear();
 		cards.clear();
 		origins.clear();
 	});
@@ -627,7 +631,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				const reported = !pending && branch !== undefined && inBranch(branch, { jobId: snap.id, runId: snap.archive?.runId });
 				if (!pending && !reported) {
 					gate.consume(snap.id);
-					withdraw(snap.id);
+					withdraw({ jobId: snap.id, runId: snap.archive?.runId });
 					// This is the job's only report: include the final completion-hook status.
 					await scheduler.hookSettled(jobId);
 					snap = scheduler.get(jobId);
