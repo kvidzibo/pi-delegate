@@ -74,7 +74,7 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	const compact = saved.render(80);
 	assert.match(compact.split("\n")[0], /Terra · low · fast · 22s/, "requested speed shows in the card header");
 	assert.equal((compact.match(/Finished/g) ?? []).length, 1);
-	assert.match(compact, /Finished · needs validation/);
+	assert.match(compact, /Finished/);
 	assert.doesNotMatch(compact, /Worker finished|task unverified|Response saved to:|pi-delegate-result-example/);
 	assert.match(compact, /Response saved to file/);
 	const taskStart = compact.split("\n").findIndex(line => line.startsWith("Task:"));
@@ -87,11 +87,19 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	const full = saved.render(300);
 	assert.ok(full.includes(savedTask));
 	assert.ok(full.includes(savedAnswer));
-	assert.match(full, /Worker finished — parent must validate result/);
+	assert.match(full, /○ Finished/);
 	assert.equal(savedResult.details.answer, savedAnswer, "rendering must not rewrite collected evidence");
 	saved.context.expanded = false;
 	saved.update({ ...savedResult, details: { ...savedResult.details, answer: "A report with additional evidence" } }, false);
 	assert.match(saved.render(80), /A report with additional evidence/, "responseFile must not hide other report text");
+	const jsonAnswer = '{\n  "scope": "Reviewed the\\nfull diff",\n  "findings": [],\n  "checks": [{ "command": "npm test" }],\n  "id": 9007199254740993,\n  "verdict": "**approve**"\n}';
+	saved.update({ ...savedResult, details: { ...savedResult.details, answer: jsonAnswer } }, false);
+	const jsonCard = saved.render(80);
+	for (const line of ["scope: Reviewed the full diff", "findings: none", "checks: 1 item", "id: 9007199254740993", "verdict: **approve**"]) assert.ok(jsonCard.includes(line), line);
+	assert.doesNotMatch(jsonCard, /[{}"]|more lines/, "JSON results preview as fields");
+	saved.context.expanded = true;
+	assert.ok(saved.render(80).includes('"verdict": "**approve**"'), "expanded cards keep the exact JSON");
+	saved.context.expanded = false;
 	saved.update({ ...savedResult, details: { ...savedResult.details, ok: false, status: "failed", stopReason: "error", answer: "Could not save response" } }, false);
 	assert.match(saved.render(80), /Could not save response/);
 
@@ -208,7 +216,7 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	assert.ok(original.row.invalidations() > before, "returned spawn must be invalidated at completion without a collect call");
 	original.row.context.state.delegateResult.details.tg = "~tg 10.0/s"; // live rate from an earlier receipt
 	const completed = original.row.render();
-	assert.match(completed, /○ Finished · needs validation/); assert.match(completed, /Review complete/);
+	assert.match(completed, /○ Finished/); assert.match(completed, /Review complete/);
 	assert.match(completed.split("\n")[0], /grok-4\.6 · \w+ · \d+s$/, "completed compact headers keep frozen archive duration");
 	assert.doesNotMatch(completed, /effort|Duration:/);
 	assert.match(completed, /\+\d+ more lines/);
@@ -225,14 +233,14 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	for (const width of [1, 2, 8, 16, 80]) original.row.render(width);
 	const collectArgs = { jobId }; const collectRow = row(first.tool, "collect", collectArgs);
 	collectRow.update({ details: { ...(await finished("origin")), callType: "collect", operation: "wait" } }, false);
-	assert.match(collectRow.render(), /review · ○ Finished · needs validation · grok-4\.6/);
+	assert.match(collectRow.render(), /review · ○ Finished · grok-4\.6/);
 	assert.match(collectRow.render(), /result collected/); assert.doesNotMatch(collectRow.render(), /Review complete|test.mjs/);
 	assert.equal(entries.filter((e) => e.customType === CARD_STATE_TYPE).length, completedBeforeOriginal + 1);
 	await first.handlers.get("session_shutdown")?.();
 
 	const restored = make(); await restored.handlers.get("session_start")?.({}, testCtx);
 	const oldRow = row(restored.tool, "origin", { kind: "review", task: "Review timeout and abort handling" }); oldRow.update(original.result, false);
-	assert.match(oldRow.render(), /○ Finished · needs validation/); assert.doesNotMatch(oldRow.render(), /Running/);
+	assert.match(oldRow.render(), /○ Finished/); assert.doesNotMatch(oldRow.render(), /Running/);
 	assert.ok(oldRow.render().includes(` · ${child.input.thinking} · `));
 	for (const id of ["seed-1", "seed-2", "seed-3", "seed-4", "seed-5"]) {
 		const seed = await launch(restored.tool, id);
@@ -242,7 +250,7 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	const local = { kind: "recon" };
 	const next = await launch(restored.tool, "new-origin", local);
 	assert.equal(next.result.details.jobId, jobId, "fixture must exercise reused short job IDs");
-	assert.match(oldRow.render(), /○ Finished · needs validation/); assert.match(next.row.render(), /accepted — card pinned above editor/);
+	assert.match(oldRow.render(), /○ Finished/); assert.match(next.row.render(), /accepted — card pinned above editor/);
 	runs.at(-1)!.input.onEvent?.({ type: "tool_execution_start", toolCallId: "read-1", toolName: "read", args: { path: "delegate/jobs.ts" } });
 	runs.at(-1)!.input.onEvent?.({ type: "tool_execution_end", toolCallId: "read-1", toolName: "read" });
 	const cancelledArgs = { jobId, kill: true }; const cancelledRow = row(restored.stop, "cancel", cancelledArgs);
@@ -304,7 +312,7 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	failPersistence = true;
 	const noSave = await launch(restored.tool, "no-save"); runs.at(-1)!.resolve(success);
 	for (let attempt = 0; attempt < 200 && !/Finished/.test(noSave.row.render()); attempt++) await new Promise((r) => setTimeout(r, 5));
-	assert.match(noSave.row.render(), /○ Finished · needs validation/);
+	assert.match(noSave.row.render(), /○ Finished/);
 	assert.match(noSave.row.render(), /Could not save delegate display state/);
 	failPersistence = false;
 	await restored.handlers.get("session_shutdown")?.();
@@ -328,7 +336,7 @@ export async function cardProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext) 
 	await reloaded.handlers.get("session_tree")?.({}, { ...testCtx, sessionManager: { ...testCtx.sessionManager, getBranch: () => [] } });
 	assert.match(branchRow.render(), /Historical job — live status unavailable/);
 	await reloaded.handlers.get("session_tree")?.({}, testCtx);
-	assert.match(branchRow.render(), /○ Finished · needs validation/);
+	assert.match(branchRow.render(), /○ Finished/);
 	await reloaded.handlers.get("session_shutdown")?.();
 	return { liveCard: true, receipts: true, previews: true, restoration: true, cancellation: true, emptyFailures: true, noModelCalls: true };
 }

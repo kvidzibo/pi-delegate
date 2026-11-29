@@ -63,7 +63,7 @@ function statusLine(state: RowState): { color: string; text: string } {
 		return reason === "aborted" ? { color: "muted", text: "○ Cancelled" }
 			: { color: "error", text: `✗ Failed${reason ? ` — ${reason}` : ""}` };
 	}
-	if (d.status === "done" || (!state.isPartial && !d.status)) return { color: "muted", text: "○ Worker finished — parent must validate result" };
+	if (d.status === "done" || (!state.isPartial && !d.status)) return { color: "muted", text: "○ Finished" };
 	if (d.historical) return { color: "muted", text: "○ Historical job — live status unavailable" };
 	if (state.live && !state.pinned) return { color: "muted", text: "○ Accepted — card pinned above editor" };
 	if (d.status === "queued") {
@@ -83,9 +83,8 @@ function statusLine(state: RowState): { color: string; text: string } {
 
 function compactHeader(theme: ThemeFg, d: CardDetails, state: RowState): string {
 	const status = statusLine(state);
-	const label = status.text.includes("Worker finished") ? "○ Finished · needs validation" : status.text.split(" — ")[0];
 	return [theme.fg("toolTitle", theme.bold(displayText(str(d, "jobId")) || "delegate")),
-		theme.fg("accent", displayText(str(d, "kind")) || "…"), theme.fg(status.color, label),
+		theme.fg("accent", displayText(str(d, "kind")) || "…"), theme.fg(status.color, status.text.split(" — ")[0]),
 		theme.fg("dim", displayText(aliasForModel(str(d, "model"))) + headerMetadata(d))].join(" · ");
 }
 
@@ -185,11 +184,16 @@ export function renderChildResult(input: RowInput): ChildView {
 			const savedResponse = str(d, "responseFile");
 			const preview = !state.expanded && savedResponse && answer === `Response saved to: ${savedResponse}`
 				? "Response saved to file" : answer;
-			const rendered = new Markdown(cleanBlock(preview), 0, 0, getMarkdownTheme()).render(width);
+			// Schema roles answer in JSON: preview one line per field instead of raw braces.
+			// Expanded JSON stays literal: Markdown would rewrite its string values.
+			const fields = jsonFields(theme, preview);
+			const rendered = !fields ? new Markdown(cleanBlock(preview), 0, 0, getMarkdownTheme()).render(width)
+				: state.expanded ? wrapTextWithAnsi(cleanBlock(preview), width) : fields.map(line => truncateToWidth(line, width, "…"));
 			while (rendered.length && !rendered[0].trim()) rendered.shift();
 			while (rendered.length && !rendered.at(-1)!.trim()) rendered.pop();
-			hiddenResultLines = state.expanded ? 0 : Math.max(0, rendered.length - 3);
-			lines.push(...(state.expanded ? rendered : rendered.slice(0, 3)));
+			const limit = fields ? 6 : 3;
+			hiddenResultLines = state.expanded ? 0 : Math.max(0, rendered.length - limit);
+			lines.push(...(state.expanded ? rendered : rendered.slice(0, limit)));
 		}
 		if (state.expanded) {
 			if (state.collect || !state.live || state.pinned) {
@@ -204,6 +208,21 @@ export function renderChildResult(input: RowInput): ChildView {
 			if (!state.collect || failed) add(`${hiddenResultLines ? `+${hiddenResultLines} more lines · ` : ""}${input.expandHint || keyHint("app.tools.expand", "full result and tool details")}`, "dim");
 		}
 		return state.collect ? lines : paintCard(theme, lines, width, cardBackground(state));
+	});
+}
+
+function jsonFields(theme: ThemeFg, text: string): string[] | undefined {
+	if (!text.trimStart().startsWith("{")) return undefined;
+	let value: unknown;
+	// Numbers keep their source text: parsing rounds large integers.
+	try { value = (JSON.parse as (text: string, reviver: (key: string, value: unknown, context?: { source?: string }) => unknown) => unknown)(
+		text, (_key, field, context) => typeof field === "number" ? context?.source ?? field : field); } catch { return undefined; }
+	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	return Object.entries(value).map(([key, field]) => {
+		const shown = typeof field === "string" ? field.replace(/\s+/g, " ").trim()
+			: Array.isArray(field) ? (field.length ? `${field.length} ${field.length === 1 ? "item" : "items"}` : "none")
+			: field && typeof field === "object" ? `${Object.keys(field).length} fields` : String(field);
+		return `${theme.fg("muted", `${displayText(key)}:`)} ${displayText(shown)}`;
 	});
 }
 

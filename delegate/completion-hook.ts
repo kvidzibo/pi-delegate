@@ -55,5 +55,7 @@ export function completionHookContent(value: unknown): Array<{ type: "text"; tex
 	const hook = value as CompletionHookResult;
 	if (!["running", "succeeded", "failed", "timed_out"].includes(hook.status)) return [];
 	const status = hook.status === "timed_out" ? "timed out" : hook.status;
-	return [{ type: "text", text: `Completion hook: ${status}${typeof hook.exitCode === "number" ? ` (exit ${hook.exitCode})` : ""}. Worker outcome unchanged.` }];
+	// A failed hook must not read as a failed worker.
+	const unchanged = hook.status === "failed" || hook.status === "timed_out" ? " Worker outcome unchanged." : "";
+	return [{ type: "text", text: `Completion hook: ${status}${typeof hook.exitCode === "number" ? ` (exit ${hook.exitCode})` : ""}.${unchanged}` }];
 }
