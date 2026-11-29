@@ -146,7 +146,7 @@ The child calls the tool once per issue, as soon as it has confirmed one:
 | `line` | no | First affected line; kept only with `file` |
 
 - **Storage:** each call appends one JSON line to `issues.jsonl` in the run's archive directory. Issues logged before a failure, cancellation or timeout are kept.
-- **Use:** delegate does not read the file. When it exists, the result message ends with its path, so a parent without a hook can read it. A [completion hook](#completion-hooks) receives the path as `paths.issues` and decides what the issues mean.
+- **Use:** delegate does not read the file. When it exists, the result message names its path, so a parent without a hook can read it. A [completion hook](#completion-hooks) receives the path as `paths.issues` and decides what the issues mean.
 - **Prompt:** the tool only records. Say in the role prompt what counts as an issue and how to rate severity, as the shipped `review` prompt does.
 - **Limits:** nothing forces the child to call the tool, and the child can write to the file through shell tools. Treat the contents as untrusted model output.
 

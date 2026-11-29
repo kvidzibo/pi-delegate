@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ISSUE_TOOL } from "../child-runtime/issue-protocol.ts";
 import { Accounting } from "./accounting.ts";
@@ -59,7 +59,7 @@ export function enqueueDelegate(input: {
 		const issueLogPath = tools.includes(ISSUE_TOOL) ? archive.paths.issues : undefined;
 		input.onAccepted?.(archive);
 		return input.scheduler.enqueue({
-			archive: { runId: archive.data.runId, sessionFile: archive.paths.session }, capabilities, meter: archive.tg,
+			archive: { runId: archive.data.runId, sessionFile: archive.paths.session, ...(issueLogPath ? { issues: issueLogPath } : {}) }, capabilities, meter: archive.tg,
 			kind: input.identity.kind, model: input.identity.requestedModel, reasoning: agent.thinking, ...(speed ? { speed } : {}),
 			local, task: input.task,
 			...(local ? { resourceGroup: { key: "local-delegate", capacity: 1 } } : {}),
@@ -107,9 +107,7 @@ export function enqueueDelegate(input: {
 					});
 				}, childSignal);
 				responseText = result.text;
-				// The parent never parses issues, but must learn that some were logged and where.
-				return issueLogPath && existsSync(issueLogPath)
-					? { ...result, text: `${result.text}\n\nLogged issues (one JSON object per line): ${issueLogPath}` } : result;
+				return result;
 			},
 		});
 	} catch (error) {

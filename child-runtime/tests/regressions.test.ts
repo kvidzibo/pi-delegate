@@ -61,9 +61,19 @@ test("a natively aborted run is never reported as a completed answer", async (t)
 	const run = start(t);
 	run.answer("Looks complete");
 	run.emit({ type: "agent_settled", aborted: true });
+	await new Promise(resolve => setImmediate(resolve));
+	run.proc.close(0);
 	const result = await within(run.pending);
 	assert.equal(result.stopReason, "aborted");
 	assert.equal(isFailedChildResult(result), true);
+	// A child that hangs after such a settlement must still be killed by cancellation.
+	const proc = mockChild(), control = new AbortController();
+	proc.stdin!.removeAllListeners("end"); // Stays alive after its input closes.
+	const pending = runMockPiChild(childInput({ spawnFn: () => proc, signal: control.signal }));
+	proc.stdout!.write(`${JSON.stringify({ type: "agent_settled", aborted: true })}\n`);
+	await new Promise(resolve => setImmediate(resolve));
+	control.abort();
+	assert.equal((await within(pending)).stopReason, "aborted"); assert.equal(proc.signals.length, 1);
 });
 
 test("shutdown aborts a pending startup handshake", async (t) => {

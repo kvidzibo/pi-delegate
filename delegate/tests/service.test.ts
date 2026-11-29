@@ -7,6 +7,7 @@ import { Accounting } from "../accounting.ts";
 import type { AgentConfig } from "../config.ts";
 import { JobScheduler } from "../jobs.ts";
 import { agentPrompt, enqueueDelegate, signedInSpeed } from "../service.ts";
+import { buildNotifyPayload } from "../notify.ts";
 import { formatTg } from "../tg.ts";
 
 test("role response policy is snapshotted, formats instructions and returns answers inline without changing outcomes", async (t) => {
@@ -66,8 +67,10 @@ test("only roles that name log_an_issue get the issue log, at the archived path 
 		const done = await scheduler.wait(job.id);
 		const path = join(dirname(done.archive!.sessionFile), "issues.jsonl");
 		assert.equal(issueLogPath, expected ? path : undefined);
-		// Without a hook the parent still learns that issues exist and where; it never gets them parsed.
-		assert.equal(done.answer, expected ? `done\n\nLogged issues (one JSON object per line): ${path}` : "done");
+		// Without a hook the parent still learns that issues exist and where, even when the answer is truncated.
+		assert.equal(done.answer, "done");
+		const message = buildNotifyPayload({ ...done, answer: "x".repeat(5000) }, 4096).content;
+		assert.equal(message.includes(`\n\nLogged issues (one JSON object per line): ${path}`), expected);
 	}
 });
 

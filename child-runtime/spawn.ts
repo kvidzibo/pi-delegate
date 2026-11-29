@@ -350,6 +350,7 @@ export async function runPiChild(input: RunPiChildInput): Promise<ChildResult> {
 	let startupWrap: string | undefined;
 	let openResponse = false;
 	let settled = false;
+	let settledAborted = false;
 	let pid: number | undefined;
 	let eventCount = 0;
 	const events: string[] = [];
@@ -447,8 +448,7 @@ export async function runPiChild(input: RunPiChildInput): Promise<ChildResult> {
 				const next = applyAssistantSnapshot(state, parsed, input.maxOutputBytes);
 				if (next !== state) { state = next; answers.observe(state); }
 				if (isAgentSettled(parsed) && !settled) {
-					// A natively aborted run is not a completed answer, whatever its last message says.
-					if (parsed.aborted === true) stopKind ??= "aborted";
+					settledAborted = parsed.aborted === true;
 					settled = true;
 					closeStdin();
 				}
@@ -554,6 +554,9 @@ export async function runPiChild(input: RunPiChildInput): Promise<ChildResult> {
 		} else startPrompt();
 	});
 
+	// A natively aborted run is not a completed answer, whatever its last message says. Decided only
+	// after exit: a stop kind set earlier would switch off the deadline and cancellation.
+	if (settledAborted) stopKind ??= "aborted";
 	const stopReason = !stopKind && !failure && answers.awaitingResponse ? "no-assistant-output"
 		: resolveStopReason({ stopKind, failure, state });
 	const explanation = answerExplanation({ ...state, stopReason });
