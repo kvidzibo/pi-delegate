@@ -14,18 +14,17 @@ test('automatic review hook records archived acceptance context and terminal rev
   const head = 'b'.repeat(40);
   const repository = 'https://github.com/owner/repo';
   const context = { repository, base, head, validation: [{ check: 'Parent ran focused tests', result: 'passed', details: '' }] };
-  const report = {
-    scope: 'Feature diff', findings: [],
-    checks: [{ check: 'Focused reviewer tests', result: 'passed', details: 'Passed locally' }],
-    verification_limits: [], verdict: 'ship',
-  };
+  const issuesFile = join(cwd, 'issues.jsonl');
+  const summary = 'Reviewed the feature diff; focused tests passed locally.';
   const payload = {
-    version: 1, event: 'delegate.completed', role: 'review', status: 'done',
+    version: 2, event: 'delegate.completed', role: 'review', status: 'done',
     runId: 'review-clean', jobId: 'job-clean', model: 'provider/reviewer',
     requestedModel: 'provider/requested', reasoning: 'high', cwd, durationMs: 37600,
-    paths: { task }, recordingError: null,
-    response: { schemaValidated: true, json: report, text: 'Worker prose is not the review schema.' },
+    paths: { task, issues: issuesFile }, recordingError: null,
+    response: { text: summary },
   };
+  // What log_an_issue appends: one JSON line per call; no file when nothing was logged.
+  const logged = issues => issues.length ? writeFileSync(issuesFile, issues.map(issue => `${JSON.stringify(issue)}\n`).join('')) : rmSync(issuesFile, { force: true });
   const archive = (value = context) => writeFileSync(task, `Review this accepted diff.\nReview-comment: ${JSON.stringify(value)}\n`);
   const invoke = value => spawnSync(process.execPath, [script, 'hook'], {
     cwd, input: JSON.stringify(value), encoding: 'utf8', timeout: 10000,
@@ -46,11 +45,12 @@ test('automatic review hook records archived acceptance context and terminal rev
     assert.equal(existsSync(`${history}.lock`), false);
     assert.deepEqual(readdirSync(directory).sort(), ['comment.md', 'history.json']);
   };
-  const accept = (value, outcome) => {
+  const accept = (value, outcome, findings, rereview) => {
     const result = invoke(value);
     assert.equal(result.error, undefined);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, '', 'pi-delegate discards hook stdout');
+    // pi-delegate returns stdout to the parent: the decision, never the review text.
+    assert.equal(result.stdout, `Review ${state().runs.length}: ${outcome} · Findings: ${findings}\nRe-review after fixes: ${rereview}\nComment draft: ${comment}\n`);
     assert.ok(result.stderr.includes(history));
     assert.ok(result.stderr.includes(comment));
     const latest = state().runs.at(-1);
@@ -61,10 +61,10 @@ test('automatic review hook records archived acceptance context and terminal rev
     return latest;
   };
   let sequence = 0;
-  const completion = (response = report, overrides = {}) => ({
-    ...payload, runId: `review-${++sequence}`, jobId: `job-${sequence}`,
-    response: { schemaValidated: true, json: response, text: 'Untrusted partial prose' }, ...overrides,
-  });
+  const completion = (issues = [], overrides = {}) => {
+    logged(issues);
+    return { ...payload, runId: `review-${++sequence}`, jobId: `job-${sequence}`, ...overrides };
+  };
   try {
     const init = spawnSync('git', ['init', '-b', 'feature'], { cwd, encoding: 'utf8' });
     assert.equal(init.error, undefined);
@@ -76,13 +76,13 @@ test('automatic review hook records archived acceptance context and terminal rev
     comment = join(directory, 'comment.md');
     archive();
     // No commits exist: acceptance-time SHAs, not HEAD, must drive the draft.
-    const first = accept(payload, 'clean');
+    const first = accept(payload, 'clean', '0', 'not required');
     assert.deepEqual(first.input, {
       pr_url: repository, id: payload.runId, model: payload.model, reasoning: payload.reasoning,
       duration_ms: payload.durationMs, base, head, outcome: 'clean', validation: ['Parent ran focused tests: passed'], limits: [],
     });
-    assert.deepEqual(first.response, report);
-    assert.equal(state().version, 1);
+    assert.deepEqual([first.summary, first.issues, first.resolutions], [summary, [], []]);
+    assert.equal(state().version, 2);
     assert.equal(state().pr_url, repository);
     const initialComment = readFileSync(comment, 'utf8');
     assert.match(initialComment, /### Review 1 — reviewer · Reasoning: high/);
@@ -90,54 +90,48 @@ test('automatic review hook records archived acceptance context and terminal rev
     assert.ok(initialComment.includes(`${repository}/compare/${base}...${head}`));
     assert.doesNotMatch(initialComment, /\/pulls?\/\d+|provider\//);
     const initial = snapshot();
-    accept(payload, 'clean');
+    accept(payload, 'clean', '0', 'not required');
     unchanged(initial);
     reject({ ...payload, durationMs: 1 }); // Stable run ID cannot overwrite prior metadata.
 
     const sentinel = join(cwd, 'must-not-exist');
     const malicious = `$(touch ${sentinel}); touch ${sentinel}`;
     archive({ ...context, validation: [...context.validation, { check: malicious, result: 'passed', details: '' }] });
-    const finding = {
-      severity: 'high', path: 'src/a b#c.ts', start_line: 3, end_line: 5,
-      finding: malicious, evidence: 'Observed a reproducible failure',
-    };
-    const changes = { ...report, findings: [finding], verdict: 'fix_first' };
-    const changed = accept(completion(changes, { response: { schemaValidated: true, json: changes, text: malicious } }), 'changes_required');
-    assert.deepEqual(changed.response.findings, [finding]);
+    const finding = { severity: 'high', title: malicious, evidence: 'Observed a reproducible failure', file: 'src/a b#c.ts', line: 3 };
+    const low = { severity: 'low', title: 'Typo in help text', evidence: 'Seen in --help output' };
+    const changed = accept(completion([finding, low], { response: { text: `${malicious}\x1b[31m` } }), 'changes_required', '1 high · 1 low', 'required');
+    assert.deepEqual(changed.issues, [finding, low]);
+    assert.deepEqual(changed.resolutions, ['Unresolved', 'Unresolved']);
+    assert.equal(changed.summary, `${malicious}[31m`, 'control characters are dropped, not fatal');
     const markdown = readFileSync(comment, 'utf8');
-    assert.ok(markdown.includes(`${repository}/blob/${head}/src/a%20b%23c.ts#L3-L5`));
+    assert.ok(markdown.includes(`${repository}/blob/${head}/src/a%20b%23c.ts#L3)`));
+    assert.match(markdown, /\| 2 \| low \| Typo in help text \| Unresolved \|/, 'an issue without a location is listed unlinked');
     assert.ok(markdown.indexOf('### Review 2') < markdown.indexOf('### Review 1'));
-    assert.equal(existsSync(sentinel), false, 'neither task context nor response text may execute shell commands');
+    assert.equal(existsSync(sentinel), false, 'neither task context nor logged text may execute shell commands');
     archive();
-    accept(completion({ ...report, verdict: 'fix_first' }), 'changes_required');
-    accept(completion({ ...report, findings: [finding] }), 'changes_required');
-    accept(completion({ ...report, checks: [] }), 'incomplete');
-    accept(completion({ ...report, verdict: 'blocked' }), 'incomplete');
-    accept(completion({ ...report, verification_limits: ['Unable to exercise integration'] }), 'incomplete');
-    for (const result of ['failed', 'inconclusive']) {
-      accept(completion({ ...report, checks: [{ check: 'Reviewer tests', result, details: '' }] }), 'incomplete');
-    }
-    // A failing reproduction is evidence for the finding, not a gap that hides it.
-    accept(completion({ ...changes, checks: [{ check: 'Reproduce finding', result: 'failed', details: 'Wrong result' }] }), 'changes_required');
+    // Severities decide the next round: any medium-or-higher issue, or more than two lows.
+    accept(completion([low]), 'changes_required', '1 low', 'not required');
+    accept(completion([low, low]), 'changes_required', '2 low', 'not required');
+    accept(completion([low, low, low]), 'changes_required', '3 low', 'required');
+    accept(completion([{ ...low, severity: 'medium' }]), 'changes_required', '1 medium', 'required');
+    accept(completion([{ ...low, severity: 'critical' }]), 'changes_required', '1 critical', 'required');
     for (const result of ['failed', 'inconclusive']) {
       archive({ ...context, validation: [{ check: 'Parent check', result, details: 'Not passed' }] });
-      accept(completion(), 'incomplete');
+      accept(completion(), 'incomplete', '0', 'not required');
+      // Gaps prevent approval but never hide required changes.
+      accept(completion([finding]), 'changes_required', '1 high', 'required');
     }
     archive({ ...context, validation: [] });
-    accept(completion(), 'incomplete');
+    accept(completion(), 'incomplete', '0', 'not required');
     archive();
-    accept(completion(report, { recordingError: 'Recording could not be saved' }), 'incomplete');
-    for (const text of ['Worker failed with partial findings', 'Worker cancelled']) {
-      const failed = accept(completion(report, {
-        status: 'failed', response: { schemaValidated: false, json: { partial: text }, text: `${text}: ${malicious}` },
-      }), 'failed');
-      assert.equal(failed.response, null, 'failed/cancelled prose must never become findings');
-      assert.deepEqual(failed.resolutions, []);
-    }
-    const unvalidated = accept(completion(report, {
-      response: { schemaValidated: false, json: report, text: malicious },
-    }), 'failed');
-    assert.equal(unvalidated.response, null, 'apparently clean JSON without schema validation is not a clean review');
+    accept(completion([], { recordingError: 'Recording could not be saved' }), 'incomplete', '0', 'not required');
+    assert.equal(accept(completion([], { response: { text: ' \n' } }), 'clean', '0', 'not required').summary, 'No summary returned.');
+    // A failed or cancelled worker never yields a review, but keeps what it logged.
+    const cancelled = accept(completion([], { status: 'failed', response: { text: `Worker cancelled: ${malicious}` } }), 'failed', 'not assessed', 'required (the review did not complete; rerun it)');
+    assert.deepEqual([cancelled.summary, cancelled.issues, cancelled.resolutions], [null, [], []], 'failed prose must never become a review');
+    const partial = accept(completion([finding], { status: 'failed', response: { text: '' } }), 'failed', '1 high', 'required (the review did not complete; rerun it)');
+    assert.deepEqual([partial.summary, partial.issues], [null, [finding]]);
+    assert.match(readFileSync(comment, 'utf8').split('<details><summary>Review')[0], /\*\*Outcome:\*\* failed[\s\S]*\*\*Findings:\*\* 1 high[\s\S]*Issues logged before it stopped are listed/);
     assert.equal(existsSync(sentinel), false);
 
     for (const contents of [
@@ -162,12 +156,16 @@ test('automatic review hook records archived acceptance context and terminal rev
     }
     archive();
     for (const overrides of [
-      { role: 'implement' }, { version: 2 }, { model: 42 }, { durationMs: -1 }, { runId: '' },
-      { response: { json: report, text: 'Missing schema validation metadata' } },
-    ]) reject(completion(report, overrides));
-    reject(completion({ ...report, extra: true }));
-    reject(completion({ ...report, checks: [{ check: 'Test', result: 'unknown', details: '' }] }));
-    reject(completion({ ...report, findings: [{ ...finding, path: '../escape.ts' }] }));
+      { role: 'implement' }, { version: 1 }, { model: 42 }, { durationMs: -1 }, { runId: '' },
+      { response: {} }, { paths: { task } },
+    ]) reject(completion([], overrides));
+    // The issue log is model-written data: anything but well-formed issues fails closed.
+    reject(completion([{ ...finding, severity: 'urgent' }]));
+    reject(completion([{ ...finding, suggestion: 'Rewrite it' }]));
+    reject(completion([{ severity: 'low', title: 'No evidence' }]));
+    logged([finding]); writeFileSync(issuesFile, '{"severity":"high","title":"Torn', { flag: 'a' });
+    reject({ ...payload, runId: 'torn', jobId: 'torn' });
+    logged([]);
 
     const beforeLock = snapshot();
     mkdirSync(`${history}.lock`);

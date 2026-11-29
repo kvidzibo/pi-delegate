@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -44,60 +44,24 @@ test("role response policy is snapshotted, formats instructions and returns answ
 			assert.equal(done.answer, text);
 		}
 	}
-	const schema = { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] };
-	const schemaAgent = { ...agent, responseTemplate: template, responseSchema: schema, responseRepairAttempts: 1 };
-	let release!: () => void;
-	const blocked = scheduler.enqueue({ kind: "recon", model: agent.model, local: false, task: "block",
-		run: () => new Promise(resolve => { release = () => resolve({ text: "done", exitCode: 0, stderrTail: "" }); }) });
-	const expectedSchema = structuredClone(schema);
-	const schemaJob = enqueueDelegate({ scheduler, accounting, agent: schemaAgent,
-		identity: { kind: "review", requestedModel: agent.model, thinking: "off", cwd: root, parentSessionId: "test", toolCallId: "schema" },
-		task: "JSON response", background: true, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
-		childRunner: async input => {
-			assert.deepEqual(JSON.parse(readFileSync(input.responseFormatPath!, "utf8")), { schema: expectedSchema, repairAttempts: 1, maxOutputBytes: 4096 });
-			assert.equal(statSync(input.responseFormatPath!).mode & 0o777, 0o600);
-			const prompt = readFileSync(input.promptSourcePath, "utf8");
-			assert.match(prompt, /draft-07 JSON Schema/); assert.ok(!prompt.includes(template));
-			return { text: '{"summary":"done"}', stopReason: "stop", exitCode: 0, stderrTail: "" };
-		},
-	});
-	schema.properties.summary.type = "number"; schemaAgent.responseRepairAttempts = 0;
-	release(); await scheduler.wait(blocked.id);
-	const schemaDone = await scheduler.wait(schemaJob.id);
-	assert.equal(schemaDone.failed, false); assert.equal(schemaDone.answer, '{"summary":"done"}');
 });
 
-test("a switched-off response schema runs exactly like a schema-less role", async (t) => {
-	const root = mkdtempSync(join(tmpdir(), "delegate-schema-off-test-"));
+test("only roles that name log_an_issue get the issue log, at the archived path sent to the hook", async (t) => {
+	const root = mkdtempSync(join(tmpdir(), "delegate-issue-log-test-"));
 	const accounting = new Accounting(root);
 	const scheduler = new JobScheduler({ maxConcurrent: 1, maxLocalConcurrent: 1, maxQueued: 4 });
 	t.after(async () => { await scheduler.shutdown(); accounting.close(); rmSync(root, { recursive: true, force: true }); });
-	const plain: AgentConfig = { model: "hosted/mock", prompt: "Implement.", thinking: "off", tools: [], extensions: false, responseTemplate: "## Checks" };
-	const schema = { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] };
-	const off: AgentConfig = { ...plain, responseSchema: schema, responseSchemaEnabled: false };
-	assert.equal(agentPrompt(off), agentPrompt(plain));
-	assert.equal(agentPrompt({ ...plain, responseTemplate: undefined, responseSchema: schema, responseSchemaEnabled: false }), plain.prompt);
-	assert.equal(agentPrompt({ ...off, responseSchemaEnabled: true }), agentPrompt({ ...plain, responseSchema: schema }));
-	const results = [];
-	for (const [policy, id] of [[plain, "plain"], [off, "off"]] as const) {
-		let prompt: string | undefined, responseFormatPath: string | undefined;
-		const job = enqueueDelegate({ scheduler, accounting, agent: policy,
-			identity: { kind: "implement", requestedModel: policy.model, thinking: "off", cwd: root, parentSessionId: "test", toolCallId: id },
-			task: "Exact task", background: false, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
-			childRunner: async input => {
-				prompt = readFileSync(input.promptSourcePath, "utf8");
-				responseFormatPath = input.responseFormatPath;
-				assert.equal(existsSync(join(dirname(input.promptSourcePath), "response-format.json")), false);
-				return { text: "not JSON", stopReason: "stop", exitCode: 0, stderrTail: "" };
-			},
+	const agent: AgentConfig = { model: "hosted/mock", prompt: "Review.", thinking: "off", tools: ["read"], extensions: false };
+	for (const [tools, expected] of [[["read", "log_an_issue"], true], [["read"], false], [["*"], false]] as const) {
+		let issueLogPath: string | undefined;
+		const job = enqueueDelegate({ scheduler, accounting, agent: { ...agent, tools: [...tools] },
+			identity: { kind: "review", requestedModel: agent.model, thinking: "off", cwd: root, parentSessionId: "test", toolCallId: tools.join() },
+			task: "Review", background: false, config: { hardTimeoutMs: 0, maxOutputBytes: 4096 },
+			childRunner: async input => { issueLogPath = input.issueLogPath; return { text: "done", stopReason: "stop", exitCode: 0, stderrTail: "" }; },
 		});
 		const done = await scheduler.wait(job.id);
-		assert.equal(done.failed, false);
-		assert.equal(done.answer, "not JSON");
-		results.push({ prompt, responseFormatPath });
+		assert.equal(issueLogPath, expected ? join(dirname(done.archive!.sessionFile), "issues.jsonl") : undefined);
 	}
-	assert.deepEqual(results[1], results[0]);
-	assert.equal(results[0].responseFormatPath, undefined);
 });
 
 test("accepted speed applies only to supported models and is recorded for cards and history", async (t) => {

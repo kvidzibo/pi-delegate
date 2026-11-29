@@ -2,7 +2,7 @@ import { BorderedLoader, type ExtensionCommandContext } from "@earendil-works/pi
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { assertKind, delegateConfigRevision, parseCompletionHook, resolveCheckpointAgent, saveCheckpointSettings, saveDelegatePatch, saveRolesSpeed, settingsConflict, type AgentConfig, type ConfigPaths, type DelegateConfig, type Kind } from "./config.ts";
 import { roleMenu } from "./role-menu.ts";
-import { compileResponseSchema } from "../child-runtime/response-schema.ts";
+import { ISSUE_TOOL } from "../child-runtime/issue-protocol.ts";
 import { SPEEDS, speedForModel, supportedSpeeds, type Speed } from "../child-runtime/speed.ts";
 import { modelId, pickDelegateModel, scopedDelegateModels, type AvailableModel } from "./model-picker.ts";
 
@@ -282,10 +282,7 @@ export class ModelCommand {
 				{ id: "tools", label: "Tools", currentValue: draft.tools.join(", ") || "none" },
 				{ id: "extensions", label: "Extensions", description: "Allow configured extension/MCP discovery. Not a sandbox.", currentValue: draft.extensions ? "yes" : "no", values: ["no", "yes"] },
 				{ id: "prompt", label: "Prompt (multiline)", currentValue: `${draft.prompt.split("\n").length} lines · ≈${Math.ceil(draft.prompt.length / 4)} tokens` },
-				{ id: "responseTemplate", label: "Response template", description: "Free-form text; inactive when a response schema is enabled. Empty disables. No placeholder processing.", currentValue: draft.responseTemplate?.trim() ? `${draft.responseTemplate.split("\n").length} lines · ≈${Math.ceil(draft.responseTemplate.length / 4)} tokens` : "disabled" },
-				{ id: "responseSchema", label: "Response schema", description: "Paste an entire JSON Schema (draft-07), not an example. Takes precedence over the template when enabled; empty disables.", currentValue: draft.responseSchema == null ? "disabled" : "configured" },
-				{ id: "responseSchemaEnabled", label: "Response schema enabled", description: "No keeps the schema but runs the role as schema-less. No effect without a schema.", currentValue: draft.responseSchemaEnabled === false ? "no" : "yes", values: ["yes", "no"] },
-				{ id: "responseRepairAttempts", label: "Repair attempts", description: "Retries for schema-invalid responses.", currentValue: String(draft.responseRepairAttempts ?? 2), values: ["0", "1", "2"] },
+				{ id: "responseTemplate", label: "Response template", description: "Free-form text. Empty disables. No placeholder processing.", currentValue: draft.responseTemplate?.trim() ? `${draft.responseTemplate.split("\n").length} lines · ≈${Math.ceil(draft.responseTemplate.length / 4)} tokens` : "disabled" },
 				{ id: "completionHook", label: "Completion hook", description: "Runs with full user permissions, also on failure/cancellation. JSON object; empty disables.", currentValue: draft.completionHook == null ? "disabled" : "configured" },
 				{ id: "save", label: "Save role", currentValue: "" },
 			], signal, (id, value) => {
@@ -293,8 +290,6 @@ export class ModelCommand {
 				else if (id === "speed") draft.speed = value as Speed;
 				else if (id === "enabled") draft.enabled = value === "yes";
 				else if (id === "extensions") draft.extensions = value === "yes";
-				else if (id === "responseSchemaEnabled") draft.responseSchemaEnabled = value === "yes";
-				else if (id === "responseRepairAttempts") draft.responseRepairAttempts = Number(value);
 			});
 			if (signal.aborted || action === undefined) return;
 			if (action === "model") {
@@ -315,23 +310,6 @@ export class ModelCommand {
 				const template = await ctx.ui.editor(`Response template for ${name} (empty disables)`, draft.responseTemplate ?? "");
 				if (signal.aborted) return;
 				if (template !== undefined) draft.responseTemplate = template;
-			} else if (action === "responseSchema") {
-				let text = draft.responseSchema == null ? "" : JSON.stringify(draft.responseSchema, null, 2);
-				while (!signal.aborted) {
-					const edited = await ctx.ui.editor(`Response schema for ${name} (JSON Schema draft-07; empty disables)`, text);
-					if (signal.aborted) return;
-					if (edited === undefined) break;
-					text = edited;
-					if (!text.trim()) { draft.responseSchema = null; break; }
-					try {
-						const schema: unknown = JSON.parse(text);
-						compileResponseSchema(schema);
-						draft.responseSchema = schema as Record<string, unknown> | boolean;
-						break;
-					} catch (error) {
-						ctx.ui.notify(`Invalid response schema: ${error instanceof Error ? error.message : String(error)}`, "error");
-					}
-				}
 			} else if (action === "completionHook") {
 				let text = draft.completionHook == null ? "" : JSON.stringify(draft.completionHook, null, 2);
 				while (!signal.aborted) {
@@ -347,16 +325,17 @@ export class ModelCommand {
 					}
 				}
 			} else if (action === "tools") {
-				const names = [...new Set(["read", "bash", "powershell", "edit", "write", "grep", "find", "ls",
+				const names = [...new Set(["read", "bash", "powershell", "edit", "write", "grep", "find", "ls", ISSUE_TOOL,
 					...Object.values(this.config.agents).flatMap(agent => agent.tools), ...draft.tools].filter(tool => tool !== "*"))];
 				let editing = true;
 				while (editing && !signal.aborted) {
 					const tool = await roleMenu(ctx, `Tools · ${name}`, [
 						{ id: "all", label: "All tools", currentValue: draft.tools.includes("*") ? "selected" : "" },
 						{ id: "none", label: "No tools", currentValue: draft.tools.length ? "" : "selected" },
-						...names.map(id => ({ id, label: id, currentValue: draft.tools.includes("*") || draft.tools.includes(id) ? "yes" : "no", values: ["no", "yes"] })),
+						...names.map(id => ({ id, label: id, // log_an_issue is opt-in by name: "All tools" does not load it.
+						currentValue: (draft.tools.includes("*") && id !== ISSUE_TOOL) || draft.tools.includes(id) ? "yes" : "no", values: ["no", "yes"] })),
 					], signal, (id, value) => {
-						if (draft.tools.includes("*")) draft.tools = [...names];
+						if (draft.tools.includes("*")) draft.tools = names.filter(tool => tool !== ISSUE_TOOL);
 						draft.tools = draft.tools.filter(tool => tool !== id);
 						if (value === "yes") draft.tools.push(id);
 					});

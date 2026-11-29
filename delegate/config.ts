@@ -5,7 +5,6 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import type { Alternative } from "./calibration.ts";
 import { isLocalModel } from "./tg.ts";
 import { MAX_TIMER_MS } from "../child-runtime/policy.ts";
-import { assertRepairAttempts, compileResponseSchema, type ResponseSchema } from "../child-runtime/response-schema.ts";
 import { isSpeed, SPEEDS, type Speed } from "../child-runtime/speed.ts";
 
 export type Kind = string;
@@ -43,20 +42,12 @@ export interface AgentConfig {
 	prompt: string;
 	completionHook?: CompletionHookConfig | null;
 	responseTemplate?: string;
-	responseSchema?: ResponseSchema | null;
-	/** Undefined means enabled; false keeps the schema in config but runs the role as schema-less. */
-	responseSchemaEnabled?: boolean;
-	responseRepairAttempts?: number;
 	extensions: boolean;
 	tools: string[];
 	thinking: ThinkingLevel;
 	speed?: Speed;
 }
 
-/** The schema the runtime uses: null when unset or switched off with responseSchemaEnabled: false. */
-export function effectiveResponseSchema(agent: Pick<AgentConfig, "responseSchema" | "responseSchemaEnabled">): ResponseSchema | null {
-	return agent.responseSchemaEnabled === false ? null : agent.responseSchema ?? null;
-}
 
 export interface CheckpointConfig {
 	enabled: boolean;
@@ -157,11 +148,6 @@ function parseAgent(value: unknown, label: string): AgentConfig {
 		errors.push(error instanceof Error ? error.message : "tools");
 	}
 	if (parsed.responseTemplate !== undefined && typeof parsed.responseTemplate !== "string") errors.push("responseTemplate (string)");
-	try {
-		if (parsed.responseSchema !== undefined && parsed.responseSchema !== null) compileResponseSchema(parsed.responseSchema);
-		if (parsed.responseRepairAttempts !== undefined) assertRepairAttempts(parsed.responseRepairAttempts);
-	} catch (error) { errors.push(`responseSchema/responseRepairAttempts: ${error instanceof Error ? error.message : String(error)}`); }
-	if (parsed.responseSchemaEnabled !== undefined && typeof parsed.responseSchemaEnabled !== "boolean") errors.push("responseSchemaEnabled (boolean)");
 	if (parsed.enabled !== undefined && typeof parsed.enabled !== "boolean") errors.push("enabled (boolean)");
 	if (parsed.extensions !== undefined && typeof parsed.extensions !== "boolean") errors.push("extensions (boolean)");
 	if (parsed.thinking !== undefined && !isThinkingLevel(parsed.thinking)) errors.push(`thinking (one of ${THINKING_LEVELS.join("|")})`);
@@ -175,9 +161,6 @@ function parseAgent(value: unknown, label: string): AgentConfig {
 		prompt: parsed.prompt as string,
 		...(completionHook !== undefined ? { completionHook } : {}),
 		...(parsed.responseTemplate !== undefined ? { responseTemplate: parsed.responseTemplate as string } : {}),
-		...(parsed.responseSchema !== undefined ? { responseSchema: structuredClone(parsed.responseSchema) as ResponseSchema | null } : {}),
-		...(parsed.responseSchemaEnabled !== undefined ? { responseSchemaEnabled: parsed.responseSchemaEnabled as boolean } : {}),
-		...(parsed.responseRepairAttempts !== undefined ? { responseRepairAttempts: parsed.responseRepairAttempts as number } : {}),
 		extensions: parsed.extensions === true,
 		tools: tools as string[],
 		thinking: (parsed.thinking ?? "off") as ThinkingLevel,
@@ -290,9 +273,6 @@ function mergeAgent(base: AgentConfig | undefined, extra: unknown, label: string
 		prompt: base.prompt,
 		completionHook: base.completionHook,
 		responseTemplate: base.responseTemplate,
-		responseSchema: base.responseSchema,
-		responseSchemaEnabled: base.responseSchemaEnabled,
-		responseRepairAttempts: base.responseRepairAttempts,
 		extensions: base.extensions,
 		tools: base.tools,
 		thinking: base.thinking,
@@ -303,11 +283,6 @@ function mergeAgent(base: AgentConfig | undefined, extra: unknown, label: string
 	if (parsed.prompt !== undefined) next.prompt = parsed.prompt;
 	if (parsed.completionHook !== undefined) next.completionHook = parsed.completionHook;
 	if (parsed.responseTemplate !== undefined) next.responseTemplate = parsed.responseTemplate;
-	if (parsed.responseSchema !== undefined) next.responseSchema = parsed.responseSchema;
-	// A user's own schema must not inherit a shipped "disabled" flag.
-	if (parsed.responseSchema !== undefined && parsed.responseSchemaEnabled === undefined) next.responseSchemaEnabled = undefined;
-	if (parsed.responseSchemaEnabled !== undefined) next.responseSchemaEnabled = parsed.responseSchemaEnabled;
-	if (parsed.responseRepairAttempts !== undefined) next.responseRepairAttempts = parsed.responseRepairAttempts;
 	if (parsed.extensions !== undefined) next.extensions = parsed.extensions;
 	if (parsed.tools !== undefined) next.tools = parsed.tools;
 	if (parsed.thinking !== undefined) next.thinking = parsed.thinking;

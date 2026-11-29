@@ -1,6 +1,8 @@
+import { ISSUE_TOOL } from "../child-runtime/issue-protocol.ts";
 import { truncateOutput } from "../child-runtime/policy.ts";
 
-const BUILTINS = new Set(["read", "grep", "find", "ls", "bash", "powershell", "write", "edit"]);
+// Names whose effects are known: Pi built-ins and the delegate's own issue log.
+const BUILTINS = new Set(["read", "grep", "find", "ls", "bash", "powershell", "write", "edit", ISSUE_TOOL]);
 const SHELL = ["bash", "powershell"];
 const WRITE = ["write", "edit"];
 const MAX_TOOLS = 64, MAX_NAME_BYTES = 128;

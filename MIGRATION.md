@@ -2,6 +2,15 @@
 
 After any update, finish outstanding jobs, then `/reload`. Keep `~/.pi/agent/delegate.json` and existing archives: no data conversion or deletion is required, apart from the [legacy settings](#removed-features-and-legacy-settings) below.
 
+## 0.46.0: issue log replaces response schemas
+
+Response schemas are removed. A role can no longer force JSON output; roles that need structured findings use the new `log_an_issue` tool instead.
+
+- **Removed settings:** `responseSchema`, `responseSchemaEnabled` and `responseRepairAttempts` are ignored; remove them from `~/.pi/agent/delegate.json`. The shipped `implement` report schema is gone. `responseTemplate` is unchanged.
+- **Issue log:** the shipped `review` role now has `log_an_issue` in its tools and a prompt that tells it to log each defect. If your overlay replaces `agents.review.tools` or `agents.review.prompt`, add the tool name and adapt the prompt yourself. See [Issue log](delegate/README.md#issue-log).
+- **Completion hooks:** the payload is now version 2. `response.schemaValidated` and `response.json` are removed; `paths.issues` names the issue log. Hook stdout is no longer discarded: a succeeded hook's first 2 KiB is shown to the parent.
+- **Review-comment example:** generator 2.0.0 reads logged issues and prints the outcome and whether a re-review is needed. Reinstall the script wherever you copied it; version 1.0.0 rejects the new payload. Existing `history.json` files are upgraded on the next write. `response-schema.json` and manual `limit_resolutions` are removed.
+
 ## 0.44.0: background only, results as messages
 
 `delegate` now only starts children: `{ kind, task, cwd? }`. It always returns a job ID at once.

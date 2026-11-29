@@ -33,21 +33,17 @@ test('compact review CLI keeps excerpts visible and complete review history expa
   };
   const findings = [
     {
-      severity: 'high', path: 'src/a b#c.ts', start_line: 3, end_line: 5,
-      finding: 'One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen hidden finding tail sentinel',
+      severity: 'high', file: 'src/a b#c.ts', line: 3,
+      title: 'One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen hidden finding tail sentinel',
       evidence: '\nEvidence sentinel | observed\n<script>unsafe</script> & **literal** failure\n  indented line\n\n\tcode line',
     },
     {
-      severity: 'medium', path: 'src/other.ts', start_line: 8, end_line: 8,
-      finding: '<details><summary>injected</summary></details>\t[link](https://evil.example) | **bold** `code` & <script>bad</script>\r\none two three four five six seven eight nine ten hidden markup tail sentinel',
+      severity: 'medium', file: 'src/other.ts', line: 8,
+      title: '<details><summary>injected</summary></details>\t[link](https://evil.example) | **bold** `code` & <script>bad</script>\r\none two three four five six seven eight nine ten hidden markup tail sentinel',
       evidence: 'Second evidence sentinel with <summary>literal</summary> and $math$',
     },
   ];
-  const response = {
-    scope: 'Scope sentinel: selected changed files only', findings,
-    checks: [{ check: 'Check sentinel', result: 'passed', details: 'Check detail sentinel all assertions passed' }],
-    verification_limits: ['Reviewer limitation sentinel outside local coverage'], verdict: 'fix_first',
-  };
+  const response = { summary: 'Scope sentinel: selected changed files only', issues: findings };
   const commit = 'c'.repeat(40);
   const resolution = `Fixed one two three four five six seven eight nine ten eleven twelve thirteen fourteen hidden resolution tail sentinel <details><summary>unsafe</summary></details> ${commit}`;
   const state = () => JSON.parse(readFileSync(history, 'utf8'));
@@ -87,25 +83,25 @@ test('compact review CLI keeps excerpts visible and complete review history expa
       assert.equal(cells.length, 4, 'literal pipes cannot create extra columns');
       const finding = plain(cells[2]);
       const resolved = plain(cells[3]);
-      assert.equal(finding, excerpt(findings[index].finding), 'finding is a deterministic fifteen-word excerpt');
+      assert.equal(finding, excerpt(findings[index].title), 'finding is a deterministic fifteen-word excerpt');
       assert.equal(resolved, excerpt(resolutions[index]), 'resolution is a deterministic excerpt');
       assert.ok(normalize(finding).split(' ').length <= 15);
       assert.ok(normalize(resolved).split(' ').length <= 15);
-      const source = `${repo}/src/commit/${head}/${index ? 'src/other.ts#L8' : 'src/a%20b%23c.ts#L3-L5'}`;
+      const source = `${repo}/src/commit/${head}/${index ? 'src/other.ts#L8' : 'src/a%20b%23c.ts#L3'}`;
       assert.ok(cells[2].startsWith('[') && cells[2].endsWith(`](${source})`), 'the excerpt itself links to pinned source');
       const literal = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      assert.ok(details.includes(`<pre><code>${literal(findings[index].finding)}</code></pre>`), 'full finding retained literally');
+      assert.ok(details.includes(`<pre><code>${literal(findings[index].title)}</code></pre>`), 'full finding retained literally');
       assert.ok(details.includes(`<pre><code>${literal(findings[index].evidence)}</code></pre>`), 'expanded evidence preserves line breaks and indentation');
       const fullResolution = literal(resolutions[index]).replace(/\b[a-f0-9]{40}\b/g, sha => `<a href="${repo}/commit/${sha}">${sha}</a>`);
       assert.ok(details.includes(`<pre><code>${fullResolution}</code></pre>`), 'full resolution retained literally');
-      assert.ok(plain(details).includes(findings[index].path), 'full source path retained');
+      assert.ok(plain(details).includes(findings[index].file), 'full source path retained');
     });
-    for (const label of ['Scope', 'Finding', 'Evidence', 'Resolution', 'Validation', 'Limits']) {
+    for (const label of ['Summary', 'Finding', 'Evidence', 'Resolution', 'Validation', 'Limits']) {
       assert.match(details, new RegExp(`\\b${label}\\b`, 'i'));
     }
     for (const hidden of ['Scope sentinel: selected changed files only', 'hidden finding tail sentinel', 'hidden markup tail sentinel', 'Evidence sentinel',
-      'Second evidence sentinel', 'Parent validation sentinel', 'Check sentinel', 'Check detail sentinel',
-      'Parent limitation sentinel', 'Reviewer limitation sentinel', ...(resolutions[0] === resolution ? ['hidden resolution tail sentinel'] : [])]) {
+      'Second evidence sentinel', 'Parent validation sentinel',
+      'Parent limitation sentinel', ...(resolutions[0] === resolution ? ['hidden resolution tail sentinel'] : [])]) {
       assert.ok(!visible.includes(hidden), `${hidden} must not be visible`);
       assert.ok(plain(details).includes(hidden), `${hidden} must remain in Details`);
     }
@@ -123,7 +119,7 @@ test('compact review CLI keeps excerpts visible and complete review history expa
     const expected = structuredClone(beforeResolve);
     expected.runs[0].resolutions[0] = resolution;
     assert.deepEqual(state(), expected, 'only the requested resolution changes');
-    assert.deepEqual(state().runs[0].response, response, 'original response remains unabridged');
+    assert.deepEqual([state().runs[0].summary, state().runs[0].issues], [response.summary, findings], 'original review remains unabridged');
     const originalRun = structuredClone(state().runs[0]);
 
     const second = add({ ...input, id: 'second' }, response);
@@ -176,11 +172,11 @@ test('compact review CLI keeps excerpts visible and complete review history expa
     assert.equal(ok('render', history), third, 'render order and excerpts are stable');
     assert.deepEqual(readFileSync(history), saved, 'render does not mutate history bytes');
 
-    const mixed = { ...response, findings: ['low', 'medium', 'high', 'medium', 'critical', 'medium'].map(severity => ({ ...findings[0], severity })) };
+    const mixed = { ...response, issues: ['low', 'medium', 'high', 'medium', 'critical', 'medium'].map(severity => ({ ...findings[0], severity })) };
     const fourth = add({ ...input, id: 'mixed' }, mixed);
     assert.match(fourth, /\*\*Findings:\*\* 1 critical · 1 high · 3 medium · 1 low/);
     assert.match(fourth, /<summary>Review 3 — not_run \| Findings: not assessed<\/summary>/);
-    const empty = add({ ...input, id: 'empty', outcome: 'clean', limits: [] }, { ...response, findings: [], verification_limits: [], verdict: 'ship' });
+    const empty = add({ ...input, id: 'empty', outcome: 'clean', limits: [] }, { ...response, issues: [] });
     assert.match(empty, /\*\*Findings:\*\* 0/);
     assert.match(empty, /<summary>Review 4 — changes_required \| Findings: 1 critical · 1 high · 3 medium · 1 low<\/summary>/);
     const sixth = add({ ...input, id: 'last' }, response);

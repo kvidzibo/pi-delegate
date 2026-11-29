@@ -27,8 +27,8 @@ export async function rolesProbe(ctx: ExtensionCommandContext) {
 	const notices: string[] = [];
 	const actions = [
 		[0], // Explicit new-role model selection.
-		[12], // Save safe defaults.
-		[0, 12], // Reopen and edit the new role without reloading.
+		[9], // Save safe defaults.
+		[0, 9], // Reopen and edit the new role without reloading.
 		[0, 3, 5, 6], // Disable recon, cycle speed to fast, enable extensions, edit multiline prompt.
 		[7], // Edit the response template independently of the prompt.
 		[4], // Open tools.
@@ -37,7 +37,7 @@ export async function rolesProbe(ctx: ExtensionCommandContext) {
 		[2, -1], // Enable read, then Back.
 		[1], // Model picker.
 		[0], // Select available model.
-		[2, 12], // Cycle reasoning to off, save.
+		[2, 9], // Cycle reasoning to off, save.
 	];
 	const testCtx: any = { ...ctx, hasUI: true, mode: "tui", scopedModels: [],
 		modelRegistry: { refresh: async () => {}, getError: () => undefined, getAvailable: () => [model], getAll: () => [model] },
@@ -81,7 +81,7 @@ export async function rolesProbe(ctx: ExtensionCommandContext) {
 							const lines = component.render(columns);
 							assert.ok(lines.length <= rows - 6);
 							assert.ok(lines.every((line: string) => visibleWidth(line) <= columns));
-							assert.match(lines.join("\n"), /custom_25/, "Resize preserves the selected tool and scrolling");
+							assert.match(lines.join("\n"), /custom_24/, "Resize preserves the selected tool and scrolling");
 							assert.doesNotMatch(lines.join("\n"), /Enlarge terminal/);
 						}
 						for (let i = 0; i < 35; i++) component.handleInput("\x1b[A");
@@ -137,23 +137,21 @@ export async function rolesProbe(ctx: ExtensionCommandContext) {
 	// Cancelling the editor preserves its prefill; clearing and toggling remain draft-only on Back.
 	const savedRole = structuredClone(config.agents.recon);
 	const discardStart = actions.length;
-	actions.push([7], [7], [9, -1]);
+	actions.push([7], [7], [5, -1]);
 	picks = 2;
 	await command.command("", testCtx, true);
 	assert.equal(edits, 5);
 	assert.deepEqual(config.agents.recon, savedRole);
 	assert.deepEqual(JSON.parse(readFileSync(paths.userPath, "utf8")), saved);
-	// Paste a whole schema, retry invalid text verbatim, and preserve the template.
-	const schemaText = ' {\n  "$schema": "http://json-schema.org/draft-07/schema#",\n  "type": "object",\n  "properties": {"summary": {"type": "string"}},\n  "required": ["summary"],\n  "additionalProperties": false\n}\n';
-	const schema = JSON.parse(schemaText);
+	// Editors retry invalid text verbatim.
 	let editorSteps: Array<[string, string | undefined]> = [];
 	testCtx.ui.editor = async (_title: string, prefill: string) => {
 		const step = editorSteps.shift();
-		assert.ok(step, "Unexpected schema editor");
+		assert.ok(step, "Unexpected editor");
 		assert.equal(prefill, step[0], "Invalid text must be retained exactly");
 		return step[1];
 	};
-	const editSchema = async (moves: number[][], steps: Array<[string, string | undefined]>) => {
+	const editRole = async (moves: number[][], steps: Array<[string, string | undefined]>) => {
 		actions.push(...moves);
 		editorSteps = [...steps];
 		picks = 2;
@@ -161,65 +159,28 @@ export async function rolesProbe(ctx: ExtensionCommandContext) {
 		assert.equal(editorSteps.length, 0);
 		assert.equal(screen, actions.length);
 	};
-	await editSchema([[8], [10, 12]], [["", schemaText]]);
-	assert.deepEqual(config.agents.recon.responseSchema, schema);
-	assert.equal(config.agents.recon.responseRepairAttempts, 0);
-	assert.equal(config.agents.recon.responseTemplate, savedRole.responseTemplate);
-	assert.deepEqual(loadDelegateConfig(paths).agents.recon, config.agents.recon);
-	await editSchema([[9, 12]], []);
-	assert.equal(config.agents.recon.responseSchemaEnabled, false);
-	assert.deepEqual(config.agents.recon.responseSchema, schema, "Switching the schema off keeps it");
-	assert.deepEqual(loadDelegateConfig(paths).agents.recon, config.agents.recon, "The flag is saved with the schema");
-	assert.equal(JSON.parse(readFileSync(paths.userPath, "utf8")).agents.recon.responseSchemaEnabled, false);
-	await editSchema([[9, 12]], []);
-	assert.equal(config.agents.recon.responseSchemaEnabled, true);
-	assert.deepEqual(loadDelegateConfig(paths).agents.recon, config.agents.recon);
-	const schemaSaved = JSON.parse(readFileSync(paths.userPath, "utf8"));
-	assert.deepEqual(schemaSaved.agents.recon.responseSchema, schema);
-	assert.equal(schemaSaved.agents.recon.responseRepairAttempts, 0);
-	const prefill = JSON.stringify(schema, null, 2);
 	const invalidJson = ' { "type": ';
-	const invalidSchema = ' {\n "type": "not-a-type"\n} ';
-	const nonDraft07 = '{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object"}';
-	const noticeStart = notices.length;
-	await editSchema([[8], [12]], [
-		[prefill, invalidJson], [invalidJson, invalidSchema], [invalidSchema, nonDraft07], [nonDraft07, undefined],
-	]);
-	assert.equal(notices.length, noticeStart + 3);
-	assert.ok(notices.slice(noticeStart).every(text => /Invalid response schema/.test(text)));
-	assert.deepEqual(config.agents.recon.responseSchema, schema, "Esc after errors preserves the original draft schema");
-	assert.deepEqual(JSON.parse(readFileSync(paths.userPath, "utf8")), schemaSaved);
-	await editSchema([[8], [12]], [[prefill, undefined]]);
-	assert.deepEqual(config.agents.recon.responseSchema, schema, "Cancelled editing preserves the schema");
-	await editSchema([[8], [10, 10, 12]], [[prefill, "  \n"]]);
-	assert.equal(config.agents.recon.responseSchema, null, "Empty editor explicitly disables schema inheritance");
-	assert.equal(config.agents.recon.responseRepairAttempts, 2);
-	assert.equal(config.agents.recon.responseTemplate, savedRole.responseTemplate);
-	saved = JSON.parse(readFileSync(paths.userPath, "utf8"));
-	assert.equal(saved.agents.recon.responseSchema, null);
-	assert.equal(saved.agents.recon.responseRepairAttempts, 2);
-	assert.deepEqual(loadDelegateConfig(paths).agents.recon, config.agents.recon);
 	// Completion hooks use the same draft/save/cancel flow and preserve invalid text.
 	const hookText = ' {"command":["/nonexistent hook","","literal; | arg"]} ';
 	const hook = { command: ["/nonexistent hook", "", "literal; | arg"], timeoutMs: 10000 };
-	await editSchema([[11], [12]], [["", hookText]]);
+	await editRole([[8], [9]], [["", hookText]]);
 	assert.deepEqual(config.agents.recon.completionHook, hook);
 	assert.deepEqual(loadDelegateConfig(paths).agents.recon.completionHook, hook);
 	const hookSaved = JSON.parse(readFileSync(paths.userPath, "utf8"));
 	const hookPrefill = JSON.stringify(hook, null, 2);
 	const badHook = ' {"command":["relative"],"shell":true} ';
 	const hookNoticeStart = notices.length;
-	await editSchema([[11], [12]], [[hookPrefill, invalidJson], [invalidJson, badHook], [badHook, undefined]]);
+	await editRole([[8], [9]], [[hookPrefill, invalidJson], [invalidJson, badHook], [badHook, undefined]]);
 	assert.equal(notices.length, hookNoticeStart + 2);
 	assert.ok(notices.slice(hookNoticeStart).every(text => /Invalid completion hook/.test(text)));
 	assert.deepEqual(config.agents.recon.completionHook, hook);
 	assert.deepEqual(JSON.parse(readFileSync(paths.userPath, "utf8")), hookSaved);
-	await editSchema([[11], [-1]], [[hookPrefill, ""]]);
+	await editRole([[8], [-1]], [[hookPrefill, ""]]);
 	assert.deepEqual(config.agents.recon.completionHook, hook, "Back discards clearing the hook");
 	assert.deepEqual(JSON.parse(readFileSync(paths.userPath, "utf8")), hookSaved);
-	await editSchema([[11], [12]], [[hookPrefill, undefined]]);
+	await editRole([[8], [9]], [[hookPrefill, undefined]]);
 	assert.deepEqual(config.agents.recon.completionHook, hook, "Editor cancellation preserves the hook");
-	await editSchema([[11], [12]], [[hookPrefill, "  \n"]]);
+	await editRole([[8], [9]], [[hookPrefill, "  \n"]]);
 	assert.equal(config.agents.recon.completionHook, null);
 	assert.equal(loadDelegateConfig(paths).agents.recon.completionHook, null);
 	saved = JSON.parse(readFileSync(paths.userPath, "utf8"));
@@ -287,18 +248,19 @@ export async function rolesProbe(ctx: ExtensionCommandContext) {
 	assert.equal(config.agents.recon.enabled, false);
 	screen = actions.length;
 	const checkedSave = async (moves: number[][]) => { actions.push(...moves); picks = 2; await checking.command("", testCtx, true); assert.equal(screen, actions.length); };
-	await checkedSave([[9, 12]]);
+	await checkedSave([[5, 9]]);
 	assert.deepEqual(checks, [], "Disabled roles are not checked");
-	await checkedSave([[0, 12], [-1]]);
+	await checkedSave([[0, 9], [-1]]);
 	assert.deepEqual(checks, ["recon:test/available"]);
 	assert.match(failures[0], /recon check failed: test\/available did not return a response[\s\S]*Model "test\/available" not found/);
 	assert.equal(config.agents.recon.enabled, false, "A declined failed check saves nothing");
 	assert.equal(readFileSync(paths.userPath, "utf8").includes('"enabled":true'), false);
 	verdict = { failed: false, text: "OK" };
-	await checkedSave([[0, 12]]);
+	await checkedSave([[0, 9]]);
 	assert.equal(failures.length, 1);
 	assert.equal(loadDelegateConfig(paths).agents.recon.enabled, true);
-	await checkedSave([[9, 12]]);
+	editorSteps = [[config.agents.recon.responseTemplate ?? "", "Changed template"]];
+	await checkedSave([[7], [9]]);
 	assert.equal(checks.length, 2, "Saves that leave launch settings alone are not checked");
 	assert.notEqual(readFileSync(paths.userPath, "utf8"), beforeCheck);
 	checking.stop();

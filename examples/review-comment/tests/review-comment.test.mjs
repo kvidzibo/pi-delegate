@@ -22,15 +22,12 @@ test('review comment CLI preserves review history through add, resolve and rende
     base, head, validation: ['Ran unit tests'], limits: [],
   };
   const response = {
-    scope: 'Changed files',
-    findings: [{ severity: 'high', path: 'src/a b#c.ts', start_line: 3, end_line: 5,
-      finding: 'Pipe | newline\n<script>bad</script> **bold** (literal) $math$',
-      evidence: 'Observed | failure\nsecond line' }],
-    checks: [{ check: 'Unit tests', result: 'passed', details: 'All passed' }],
-    verification_limits: [], verdict: 'fix_first',
+    summary: 'Changed files reviewed; unit tests passed',
+    issues: [{ severity: 'high', title: 'Pipe | newline\n<script>bad</script> **bold** (literal) $math$',
+      evidence: 'Observed | failure\nsecond line', file: 'src/a b#c.ts', line: 3 }],
   };
   const clean = { ...first, id: 'second', outcome: 'clean', duration_ms: 37235 };
-  const cleanResponse = { ...response, findings: [], verdict: 'ship' };
+  const cleanResponse = { ...response, issues: [] };
   const write = (path, value) => writeFileSync(path, JSON.stringify(value));
   const state = () => JSON.parse(readFileSync(history, 'utf8'));
   const invoke = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', timeout: 10000 });
@@ -60,14 +57,14 @@ test('review comment CLI preserves review history through add, resolve and rende
     rejected(['add', history, inputFile, ...(report === undefined ? [] : [responseFile])]);
   };
   try {
-    assert.equal(ok('--version').trim(), '1.0.0');
+    assert.equal(ok('--version').trim(), '2.0.0');
     const help = ok('--help');
     for (const command of ['add', 'render', 'resolve']) assert.ok(help.includes(`review-comment.mjs ${command} `));
     const initial = add({ ...first, pr_url: `${pr}/` }, response);
     assert.match(initial, /### Review 1 — reviewer · Reasoning: high/);
     assert.match(initial, /\*\*Duration:\*\*\s*60s\b/);
     assert.ok(initial.includes(`https://forge.example/team/repo/compare/${base}...${head}`));
-    assert.ok(initial.includes(`/src/commit/${head}/src/a%20b%23c.ts#L3-L5`));
+    assert.ok(initial.includes(`/src/commit/${head}/src/a%20b%23c.ts#L3)`));
     assert.match(initial, /Unresolved/);
     assert.doesNotMatch(initial, /<script>/);
     assert.doesNotMatch(initial.split('<details><summary>Details</summary>')[0], /\*\*bold\*\*|Pipe \| newline|newline\n/);
@@ -117,24 +114,22 @@ test('review comment CLI preserves review history through add, resolve and rende
     badAdd({ ...first, id: 'bad', outcome: 'unknown' });
     badAdd({ ...clean, id: 'bad' }, response);
     badAdd({ ...first, id: 'bad', base: 'ABC123' });
-    for (const path of ['../escape.ts', '/absolute.ts', 'src\\file.ts']) {
-      badAdd({ ...first, id: 'bad' }, { ...response, findings: [{ ...response.findings[0], path }] });
-    }
+    badAdd({ ...first, id: 'bad' }, { ...response, issues: [{ ...response.issues[0], severity: 'urgent' }] });
+    badAdd({ ...first, id: 'bad' }, { ...response, issues: [{ severity: 'low', title: 'Line without file', evidence: 'x', line: 3 }] });
+    badAdd({ ...first, id: 'bad' }, { ...response, issues: [{ ...response.issues[0], suggestion: 'Rewrite it' }] });
+    badAdd({ ...first, id: 'bad' }, { ...response, summary: null });
     badAdd({ ...first, id: 'bad', pr_url: 'https://forge.example/team/repo/pulls/18' });
     badAdd({ ...first, duration_ms: 1 });
     badAdd({ ...first, id: 'bad', extra: true });
     badAdd({ ...clean, id: 'bad', validation: [] }, cleanResponse);
     badAdd({ ...clean, id: 'bad', limits: ['Missing workflow check'] }, cleanResponse);
-    badAdd({ ...clean, id: 'bad' }, { ...cleanResponse, verification_limits: ['Missing check'] });
-    badAdd({ ...clean, id: 'bad' }, { ...cleanResponse, checks: [{ check: 'Workflow', result: 'inconclusive', details: '' }] });
-    badAdd({ ...first, id: 'bad' }, { ...response, verdict: 'blocked', verification_limits: ['Blocked check'] });
     for (const pr_url of ['https://user:pass@forge.example/team/repo/pulls/17', `${pr}?x=1`, `${pr}#hash`, 'ftp://forge.example/team/repo/pulls/17']) {
       badAdd({ ...first, id: 'bad', pr_url });
     }
     rejected(['resolve', history, 'first', '2', 'Invalid finding']);
 
     const saved = readFileSync(history);
-    for (const invalid of ['{broken', JSON.stringify({ ...state(), version: 2 }), JSON.stringify({ ...state(), extra: true })]) {
+    for (const invalid of ['{broken', JSON.stringify({ ...state(), version: 3 }), JSON.stringify({ ...state(), extra: true })]) {
       writeFileSync(history, invalid);
       rejected(['render', history]);
       write(inputFile, clean);
@@ -167,15 +162,24 @@ test('review comment CLI preserves review history through add, resolve and rende
 
     const github = join(dir, 'github.json');
     const githubComment = add({ ...first, pr_url: 'https://github.com/team/repo/pull/17', base: 'd'.repeat(64), head: 'e'.repeat(64) }, response, github);
-    assert.ok(githubComment.includes(`/blob/${'e'.repeat(64)}/src/a%20b%23c.ts#L3-L5`));
+    assert.ok(githubComment.includes(`/blob/${'e'.repeat(64)}/src/a%20b%23c.ts#L3)`));
     assert.ok(githubComment.includes(`/compare/${'d'.repeat(64)}...${'e'.repeat(64)}`));
     assert.equal(ok('render', github), githubComment);
-    const incomplete = { ...first, id: 'blocked', outcome: 'incomplete' };
-    const blocked = { ...cleanResponse, verdict: 'blocked', verification_limits: ['Coverage gap'] };
-    const blockedComment = add(incomplete, blocked);
+    const incomplete = { ...first, id: 'blocked', outcome: 'incomplete', limits: ['Coverage gap'] };
+    const blockedComment = add(incomplete, cleanResponse);
     assert.match(blockedComment.split('### Review 4')[0], /\*\*Outcome:\*\* incomplete/);
     assert.ok(blockedComment.includes('Coverage gap'));
-    assert.equal(state().runs[4].response.verdict, 'blocked');
+    assert.equal(state().runs[4].summary, cleanResponse.summary);
+    // A failed worker keeps the issues it logged; a location that is not a safe repository path is shown unlinked.
+    const partial = add({ ...first, id: 'partial', outcome: 'failed', limits: ['Worker cancelled'] },
+      { summary: null, issues: [{ severity: 'medium', title: 'Unsafe location', evidence: 'Logged before cancellation', file: '../escape.ts', line: 9 }] });
+    const partialSection = partial.split('<details><summary>Review 5')[0];
+    assert.match(partialSection, /\*\*Outcome:\*\* failed/);
+    assert.match(partialSection, /\*\*Findings:\*\* 1 medium/);
+    assert.match(partialSection, /\| 1 \| medium \| Unsafe location \| Unresolved \|/);
+    assert.ok(partialSection.includes('**Finding 1 — medium:** ../escape.ts:9'));
+    assert.doesNotMatch(partialSection, /escape\.ts#L9/);
+    assert.doesNotMatch(partialSection, /\*\*Summary:\*\*/);
     const outputFailureHistory = join(dir, 'output-failure.json');
     write(inputFile, clean);
     write(responseFile, cleanResponse);
@@ -190,17 +194,31 @@ test('review comment CLI preserves review history through add, resolve and rende
     assert.equal(ok('add', outputFailureHistory, inputFile, responseFile), recovered);
     assert.equal(JSON.parse(readFileSync(outputFailureHistory, 'utf8')).runs.length, 1);
     rmSync(outputFailureHistory);
-    const dispositionsHistory = join(dir, 'dispositions.json');
-    const limitReport = { ...cleanResponse, verification_limits: ['No PR was posted; posting is parent-owned.'] };
-    const dispositions = ['Publication is outside the local generator review scope; parent verified Forgejo rendering separately.'];
-    const disposed = add({ ...clean, limit_resolutions: dispositions }, limitReport, dispositionsHistory);
-    assert.ok(disposed.includes('No PR was posted; posting is parent-owned.'));
-    assert.ok(disposed.includes('Parent disposition: Publication is outside'));
-    assert.match(disposed, /\*\*Outcome:\*\* clean/);
-    assert.equal(JSON.parse(readFileSync(dispositionsHistory, 'utf8')).runs[0].response.verification_limits[0], limitReport.verification_limits[0]);
-    badAdd({ ...clean, id: 'bad', limit_resolutions: [] }, limitReport);
-    badAdd({ ...clean, id: 'bad', limits: ['Still unverified'], limit_resolutions: dispositions }, limitReport);
-    rmSync(dispositionsHistory);
+    // Version-1 history (schema responses) is upgraded on read without losing text.
+    const legacyHistory = join(dir, 'legacy.json');
+    const legacyFinding = { severity: 'high', path: 'src/old.ts', start_line: 3, end_line: 5, finding: 'Legacy finding headline', evidence: 'Legacy evidence' };
+    const legacyReport = { scope: 'Legacy scope', findings: [], checks: [{ check: 'Legacy check', result: 'passed', details: 'ok' }], verification_limits: ['Legacy limit'], verdict: 'ship' };
+    write(legacyHistory, { version: 1, pr_url: pr, runs: [
+      { number: 1, input: { ...first, id: 'legacy-changes' }, response: { ...legacyReport, findings: [legacyFinding], verification_limits: [], verdict: 'fix_first' }, resolutions: ['Fixed earlier'] },
+      { number: 2, input: { ...clean, id: 'legacy-clean', limit_resolutions: ['Legacy disposition'] }, response: legacyReport, resolutions: [] },
+      { number: 3, input: { ...first, id: 'legacy-blocked', outcome: 'incomplete' }, response: { ...legacyReport, verdict: 'blocked' }, resolutions: [] },
+      { number: 4, input: { ...first, id: 'legacy-failed', outcome: 'failed', limits: ['Process failed'] }, response: null, resolutions: [] },
+    ] });
+    const legacyBytes = readFileSync(legacyHistory);
+    const legacy = ok('render', legacyHistory);
+    assert.deepEqual(readFileSync(legacyHistory), legacyBytes, 'render never rewrites history');
+    for (const text of ['Legacy scope', 'Reviewer verdict: fix_first', 'Legacy finding headline', 'Legacy evidence', 'Fixed earlier', 'Legacy check: passed — ok',
+      'Reviewer limit: Legacy limit — Parent disposition: Legacy disposition', 'Process failed', '/src/commit/' + head + '/src/old.ts#L3)']) assert.ok(legacy.includes(text), text);
+    assert.match(legacy, /<summary>Review 2 — clean \| Findings: 0<\/summary>/);
+    assert.match(legacy, /<summary>Review 3 — incomplete \| Findings: 0<\/summary>/);
+    add({ ...clean, id: 'after-upgrade' }, cleanResponse, legacyHistory);
+    const upgraded = JSON.parse(readFileSync(legacyHistory, 'utf8'));
+    assert.equal(upgraded.version, 2);
+    assert.deepEqual(upgraded.runs.map(run => run.input.outcome), ['changes_required', 'clean', 'incomplete', 'failed', 'clean']);
+    assert.deepEqual(upgraded.runs[0].issues, [{ severity: 'high', title: 'Legacy finding headline', evidence: 'Legacy evidence', file: 'src/old.ts', line: 3 }]);
+    assert.deepEqual(upgraded.runs[2].input.limits, ['Legacy limit']);
+    assert.ok(upgraded.runs.every(run => !('response' in run) && !('limit_resolutions' in run.input)));
+    rmSync(legacyHistory);
     assert.deepEqual(readdirSync(dir).sort(), ['github.json', 'history.json', 'input.json', 'response.json', 'symlink.json']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
