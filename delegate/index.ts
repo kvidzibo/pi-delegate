@@ -196,6 +196,8 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	let inRun = false, inTurns = false;
 	// Results handed to a boundary wait for Pi to commit them once every handler has run.
 	let committing = false;
+	// A result handed to a starting run is appended with that run's first messages, after its first turn starts.
+	let starting = false;
 	const resultEntries = (payloads: NotifyPayload[]) => {
 		committing = true;
 		return payloads.map(payload => ({ type: "custom_message" as const, ...payload }));
@@ -215,7 +217,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		if (mode === "turn") turnInbox.push(payload);
 		// Pi adds next-turn messages sent while a run starts to that run, after every before_agent_start handler.
 		else if (mode === "start") {
-			committing = true;
+			starting = true;
 			pi.sendMessage(payload, { deliverAs: "nextTurn" });
 		} else if (hasUI) pi.sendMessage(payload, mode === "silent" ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
 		else {
@@ -282,7 +284,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	// A starting run carries every finished result still held, from its first request.
 	pi.on("before_agent_start", () => { gate.flushHeld("start"); });
 	// agent_before_settle still takes results that finish after agent_end.
-	pi.on("agent_end", () => { committing = false; });
+	pi.on("agent_end", () => { committing = starting = false; });
 	pi.on("turn_start", () => { committing = false; });
 	pi.on("agent_settled", (event) => {
 		inTurns = false;
@@ -291,7 +293,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		detachParentAbort();
 		checkpoints.settled();
 		// Results no boundary took, as after Esc or an error, are reported as for an idle or interrupted parent.
-		committing = false;
+		committing = starting = false;
 		const leftovers = turnInbox.splice(0);
 		const waking = leftovers.filter(payload => !interrupted && !gate.isSilenced(payload.details.jobId));
 		for (const payload of leftovers) {
@@ -308,6 +310,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		inRun = false;
 	});
 	pi.on("turn_end", async (event, ctx) => {
+		starting = false;
 		const checkpoint = await checkpoints.turnEnd(event, ctx);
 		gate.flushHeld(); // A short turn must not outrun a held result.
 		if (!turnInbox.length || event.outcome !== "completed") return checkpoint;
@@ -390,7 +393,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		const events = pi.events;
 		if (events?.on) {
 			busyUnsubscribe = events.on("delegate:query-busy", (payload) => {
-				respondToBusyQuery(payload, shuttingDown || scheduler.active().length > 0 || scheduler.hasPendingHooks() || gate.hasPending() || turnInbox.length > 0 || committing);
+				respondToBusyQuery(payload, shuttingDown || scheduler.active().length > 0 || scheduler.hasPendingHooks() || gate.hasPending() || turnInbox.length > 0 || committing || starting);
 			});
 		}
 		bindUi(ctx);
@@ -495,7 +498,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		sessionCtx = undefined;
 		inRun = inTurns = false;
 		turnInbox.length = 0;
-		committing = false;
+		committing = starting = false;
 		cards.clear();
 		origins.clear();
 	});
