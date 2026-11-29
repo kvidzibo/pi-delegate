@@ -297,19 +297,21 @@ function completionHook(payload) {
   requireThat(payload.stopReason == null || typeof payload.stopReason === 'string', 'hook: invalid stopReason');
   const stop = payload.stopReason ? printable(payload.stopReason).trim() : '';
   if (!done) input.limits.push(`Worker ${payload.status}${stop ? ` (stop reason: ${stop})` : ''}; the review did not complete${issues.length ? `. Issues logged before it stopped are listed` : ''}.`);
-  // Runtime signals only, never reviewer prose: a wrapped or cut-short review may be partial.
-  const runtime = payload.outcome?.limitations ?? [];
-  strings(runtime, 'outcome limitations');
-  requireThat(payload.wrapRequested === undefined || typeof payload.wrapRequested === 'boolean', 'hook: invalid wrapRequested');
-  const partial = done && (payload.wrapRequested === true || runtime.length > 0);
-  if (payload.wrapRequested) input.limits.push('The parent asked the reviewer to wrap up early; coverage may be partial.');
-  input.limits.push(...runtime.map(limit => `Delegate runtime limitation: ${limit}.`));
-  if (partial && input.outcome === 'clean') input.outcome = 'incomplete';
   // Gaps prevent approval but never hide required changes.
   if (input.outcome === 'clean' && (!context.validation.length || context.validation.some(check => check.result !== 'passed'))) {
     input.outcome = 'incomplete';
     input.limits.push('Parent validation is missing, failed or inconclusive.');
   }
+  // Runtime signals only, never reviewer prose: a wrapped or cut-short review may be partial.
+  // Older pi-delegate versions omit these fields; present but malformed ones fail closed.
+  const outcome = payload.outcome ?? { limitations: [] };
+  requireThat(typeof outcome === 'object' && !Array.isArray(outcome), 'hook: invalid outcome');
+  strings(outcome.limitations, 'outcome limitations');
+  requireThat(payload.wrapRequested === undefined || typeof payload.wrapRequested === 'boolean', 'hook: invalid wrapRequested');
+  const partial = done && (payload.wrapRequested === true || outcome.limitations.length > 0);
+  if (payload.wrapRequested) input.limits.push('The parent asked the reviewer to wrap up early; coverage may be partial.');
+  input.limits.push(...outcome.limitations.map(limit => `Delegate runtime limitation: ${limit}.`));
+  if (partial && input.outcome === 'clean') input.outcome = 'incomplete';
   if (payload.recordingError) {
     string(payload.recordingError, 'recordingError');
     input.limits.push(payload.recordingError);
