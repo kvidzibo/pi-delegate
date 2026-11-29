@@ -41,7 +41,7 @@ Name: `delegate_stop`, registered after `delegate`.
 | `jobId` | yes | job to stop; unknown IDs are refused |
 | `kill` | no | default `false`: RPC `steer` wrap-up, which does not interrupt the current tool; a queued job is cancelled. `true`: abort + kill, awaited; idempotent if already terminal |
 
-A stop that leaves the job terminal returns its result in the tool result and consumes the result message. Refuse the retired `delegate` arguments `jobId`, `wrap`, `cancel`, `background` and `timeoutMs`, naming `delegate_stop`.
+A stop that leaves the job terminal returns its result in the tool result and consumes the result message; if that message already reached the parent's context, it says so instead of repeating the result. Refuse the retired `delegate` arguments `jobId`, `wrap`, `cancel`, `background` and `timeoutMs`, naming `delegate_stop`.
 
 Schema validation accepts null and blank-string placeholders for optional fields. Normalize them to omission; preserve `false`. Spawn still requires non-empty task/kind. Reject other invalid types.
 

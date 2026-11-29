@@ -32,9 +32,10 @@ export type NotifyPayload = {
 /**
  * `wake` resumes an idle parent; `turn` joins a busy parent's run once its current tool calls finish;
  * `silent` joins the context at the next user prompt without waking the parent.
+ * Return true when the parent's context will hold the message, false when it is dropped.
  */
 export type NotifyMode = "wake" | "turn" | "silent";
-export type NotifySend = (payload: NotifyPayload, mode: NotifyMode) => void;
+export type NotifySend = (payload: NotifyPayload, mode: NotifyMode) => boolean | void;
 
 export type NotifyTimers = {
 	setTimeout: (fn: () => void, ms: number) => unknown;
@@ -219,7 +220,7 @@ export class NotifyGate {
 		this.clearCheckIn(id);
 	}
 
-	/** True once this job's result was sent to the parent's current or next run, not held for a later prompt. */
+	/** True once this job's result was sent to the parent's context, so another copy would repeat it. */
 	wasReported(id: string): boolean {
 		return this.reported.has(id);
 	}
@@ -246,8 +247,7 @@ export class NotifyGate {
 			mode = "turn";
 		}
 		this.sent.add(snap.id);
-		if (mode !== "silent") this.reported.add(snap.id);
-		this.deliver(buildNotifyPayload(snap, this.maxOutputBytes), mode);
+		if (this.deliver(buildNotifyPayload(snap, this.maxOutputBytes), mode)) this.reported.add(snap.id);
 	}
 
 	private checkIn(id: string, wrapped: boolean): void {
@@ -263,11 +263,12 @@ export class NotifyGate {
 		this.deliver(buildCheckInPayload(snap), "wake");
 	}
 
-	private deliver(payload: NotifyPayload, mode: NotifyMode): void {
+	private deliver(payload: NotifyPayload, mode: NotifyMode): boolean {
 		try {
-			this.send(payload, mode);
+			return this.send(payload, mode) !== false;
 		} catch {
 			/* stale session or sendMessage failure must not break the scheduler */
+			return false;
 		}
 	}
 

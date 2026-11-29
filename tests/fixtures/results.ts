@@ -251,12 +251,13 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		const lastTurn = await finish();
 		await handlers.get("agent_end")?.({}, testCtx);
 		joined(await handlers.get("agent_before_settle")!({ entries: [], outcome: "completed" }, testCtx), lastTurn);
-		// A run that ends in an error skips both boundaries: its parent is woken once idle, as before.
+		// A run that ends in an error skips both boundaries: one message wakes its parent for all of them, as before.
 		await handlers.get("agent_start")?.({}, { ...testCtx, signal: new AbortController().signal });
-		const failedRun = await finish();
+		const failedRuns = [await finish(), await finish()];
 		assert.equal(await handlers.get("agent_before_settle")!({ entries: [], outcome: "error" }, testCtx), undefined);
 		await handlers.get("agent_settled")?.({ aborted: false }, testCtx);
-		assert.deepEqual((await resultMessage(failedRun.details.jobId)).options, { deliverAs: "followUp", triggerTurn: true });
+		assert.deepEqual((await resultMessage(failedRuns[0].details.jobId)).options, { triggerTurn: false });
+		assert.deepEqual((await resultMessage(failedRuns[1].details.jobId)).options, { deliverAs: "followUp", triggerTurn: true });
 		busy = false;
 
 		// A finished parent run leaves its children running.
@@ -301,6 +302,14 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		assert.equal(cards(survivor)[0].data.stopReason, "aborted"); assert.equal(cards(queued)[0].data.stopReason, "aborted");
 		assert.equal(cards(completed)[0].data.status, "done", "keep earlier completed outcomes");
 		assert.equal(runs.length, started, "queued jobs must be cancelled without starting");
+
+		// An abort after the run's turns, during retry backoff or compaction, never reaches the run signal.
+		await handlers.get("agent_start")?.({}, { ...testCtx, signal: new AbortController().signal });
+		await handlers.get("agent_end")?.({}, testCtx);
+		const late = await launch(), lateRun = runs.at(-1)!;
+		await handlers.get("agent_settled")?.({ aborted: true }, testCtx);
+		assert.equal(lateRun.input.signal?.aborted, true, "an aborted settle stops every child");
+		assert.deepEqual((await resultMessage(late.details.jobId)).options, { deliverAs: "nextTurn" });
 	} finally { await handlers.get("session_shutdown")?.(); }
 
 	// Without a UI nothing wakes an idle parent: its run stays open and continues with each result.

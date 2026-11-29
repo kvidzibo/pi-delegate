@@ -204,7 +204,7 @@ test("an interrupted parent gets results silently and no check-ins", () => {
 	gate.observe(snap({ status: "failed", failed: true, stopReason: "aborted", answer: "Cancelled" }));
 	timers.flush();
 	assert.deepEqual(sent, [["d0001", "silent"]]);
-	assert.equal(gate.wasReported("d0001"), false);
+	assert.equal(gate.wasReported("d0001"), true, "the next prompt carries it");
 	assert.match(buildNotifyPayload(snap({ answer: "x".repeat(200) }), 64).content, /\[truncated \d+ bytes\]/);
 });
 
@@ -318,6 +318,11 @@ test("send throw is isolated", () => {
 	});
 	gate.observe(snap());
 	timers.flush();
+	assert.equal(gate.wasReported("d0001"), false, "a failed send is not reported");
+	const dropped = new NotifyGate({ send: () => false, isLive: () => true, timers: timers.api });
+	dropped.observe(snap());
+	timers.flush();
+	assert.equal(dropped.wasReported("d0001"), false, "a dropped message is not reported");
 });
 
 test("paintNotify marks failure", () => {

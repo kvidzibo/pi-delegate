@@ -180,24 +180,34 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	let interrupted = false;
 	let releaseHold: (() => void) | undefined;
 	const wakeHold = (): void => { releaseHold?.(); releaseHold = undefined; };
-	const deliver = (payload: NotifyPayload, mode: NotifyMode): void => {
-		if (mode === "turn") turnInbox.push(payload);
-		else if (hasUI) pi.sendMessage(payload, mode === "silent" ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
-		else {
-			// An interrupted run has no later turn to carry its results, but a later run may be held on this delivery.
-			if (mode === "wake") outbox.push(payload);
-			wakeHold();
+	/** Sends one result or check-in; true when the parent's context holds it now or from its next prompt on. */
+	const deliver = (payload: NotifyPayload, mode: NotifyMode): boolean => {
+		if (mode === "turn") {
+			turnInbox.push(payload);
+			return true;
+		}
+		if (hasUI) {
+			// A run already under way never sees a next-turn message: only the prompt after it does.
+			const later = mode === "silent" && parentBusy();
+			pi.sendMessage(payload, mode === "silent" ? { deliverAs: "nextTurn" } : { deliverAs: "followUp", triggerTurn: true });
+			return !later;
+		}
+		// An interrupted run has no later turn to carry its results, but a later run may be held on this delivery.
+		if (mode === "wake") outbox.push(payload);
+		wakeHold();
+		return mode === "wake";
+	};
+	const parentBusy = (): boolean => {
+		try {
+			return sessionCtx?.isIdle?.() === false;
+		} catch {
+			return false;
 		}
 	};
 	const gate = new NotifyGate({
 		isLive: () => !shuttingDown && (!hasUI || typeof pi.sendMessage === "function"),
 		isBusy: () => {
-			if (!hasUI) return !holding;
-			try {
-				return sessionCtx?.isIdle?.() === false;
-			} catch {
-				return false;
-			}
+			return hasUI ? parentBusy() : !holding;
 		},
 		canJoinTurn: () => inTurns,
 		current: (id) => scheduler.list().find(snap => snap.id === id),
@@ -246,10 +256,20 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	pi.on("agent_end", () => { inTurns = false; });
 	pi.on("agent_settled", (event) => {
 		inTurns = false;
+		// An abort during retry backoff or compaction after a run's turns never reaches that run's signal.
+		if (event?.aborted && !interrupted) onParentAbort();
 		detachParentAbort();
 		checkpoints.settled();
 		// Results no boundary took, as after Esc or an error, are reported as for an idle or interrupted parent.
-		for (const payload of turnInbox.splice(0)) deliver(payload, interrupted || event?.aborted ? "silent" : "wake");
+		const leftovers = turnInbox.splice(0);
+		leftovers.forEach((payload, index) => {
+			// One wake-up carries them all: each waking message would start its own run after settling.
+			if (!interrupted && hasUI && index < leftovers.length - 1) {
+				try { pi.sendMessage(payload, { triggerTurn: false }); } catch { /* stale session */ }
+			} else {
+				try { deliver(payload, interrupted ? "silent" : "wake"); } catch { /* stale session */ }
+			}
+		});
 	});
 	pi.on("turn_end", async (event, ctx) => {
 		const checkpoint = await checkpoints.turnEnd(event, ctx);
