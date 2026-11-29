@@ -243,11 +243,26 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		const turnEnd = (outcome: string, entries: unknown[] = []) => handlers.get("turn_end")!({ entries, outcome }, testCtx);
 		const midRun = await finish();
 		assert.equal(await turnEnd("error"), undefined, "only a completed turn takes results");
-		const stopped = await halt({ jobId: midRun.details.jobId });
-		assert.equal(stopped.details.ok, true); assert.match(stopped.content[0].text, /result was already sent to you as a message/);
 		const kept = { type: "custom", customType: "kept" };
 		joined(await turnEnd("completed", [kept]), midRun, kept);
 		assert.equal(await turnEnd("completed"), undefined);
+		await handlers.get("turn_start")?.({}, testCtx);
+		const stopped = await halt({ jobId: midRun.details.jobId });
+		assert.equal(stopped.details.ok, true); assert.match(stopped.content[0].text, /result was already sent to you as a message/);
+		const collected = await finish();
+		assert.match((await halt({ jobId: collected.details.jobId })).content[0].text, /Complete answer/, "a queued result is not reported yet");
+		assert.equal(await turnEnd("completed"), undefined, "a stopped job's queued result is withdrawn");
+		// After the boundary, Pi's steering queue carries it to the next request.
+		const steeredJob = await (async () => {
+			const job = await launch();
+			runs.at(-1)!.resolve(success);
+			return job;
+		})();
+		const steer = await resultMessage(steeredJob.details.jobId);
+		assert.deepEqual(steer.options, { deliverAs: "steer" });
+		assert.match((await halt({ jobId: steeredJob.details.jobId })).content[0].text, /result was already sent to you as a message/);
+		await handlers.get("turn_start")?.({}, testCtx);
+		await handlers.get("message_end")?.({ message: { role: "custom", ...steer } }, testCtx); // Pi delivers it before the request
 		const lastTurn = await finish();
 		await handlers.get("agent_end")?.({}, testCtx);
 		joined(await handlers.get("agent_before_settle")!({ entries: [], outcome: "completed" }, testCtx), lastTurn);
@@ -298,6 +313,9 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 			const message = await resultMessage(job.details.jobId);
 			assert.deepEqual(message.options, { deliverAs: "nextTurn" }, "interrupted results wait for the user's next prompt");
 		}
+		// The next prompt carries them; a stop then acknowledges instead of repeating.
+		await handlers.get("message_end")?.({ message: { role: "custom", ...(await resultMessage(completed.details.jobId)) } }, testCtx);
+		assert.match((await halt({ jobId: completed.details.jobId })).content[0].text, /result was already sent to you as a message/);
 		assert.equal(notices.filter(notice => notice.options.triggerTurn).length, wakeUps, "nothing restarts the parent after Esc");
 		assert.equal(cards(survivor)[0].data.stopReason, "aborted"); assert.equal(cards(queued)[0].data.stopReason, "aborted");
 		assert.equal(cards(completed)[0].data.status, "done", "keep earlier completed outcomes");
@@ -306,10 +324,14 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		// An abort after the run's turns, during retry backoff or compaction, never reaches the run signal.
 		await handlers.get("agent_start")?.({}, { ...testCtx, signal: new AbortController().signal });
 		await handlers.get("agent_end")?.({}, testCtx);
-		const late = await launch(), lateRun = runs.at(-1)!;
+		const late = await launch(), lateRun = runs.at(-1)!, ready = await launch();
+		runs.at(-1)!.resolve(success);
+		for (let i = 0; i < 100 && !cards(ready).length; i++) await sleep(10);
+		await sleep(NOTIFY_HOLD_MS * 2);
+		assert.ok(!notices.some(notice => notice.details.jobId === ready.details.jobId), "an idle session still settling does not wake the parent");
 		await handlers.get("agent_settled")?.({ aborted: true }, testCtx);
 		assert.equal(lateRun.input.signal?.aborted, true, "an aborted settle stops every child");
-		assert.deepEqual((await resultMessage(late.details.jobId)).options, { deliverAs: "nextTurn" });
+		for (const job of [late, ready]) assert.deepEqual((await resultMessage(job.details.jobId)).options, { deliverAs: "nextTurn" });
 	} finally { await handlers.get("session_shutdown")?.(); }
 
 	// Without a UI nothing wakes an idle parent: its run stays open and continues with each result.

@@ -32,10 +32,9 @@ export type NotifyPayload = {
 /**
  * `wake` resumes an idle parent; `turn` joins a busy parent's run once its current tool calls finish;
  * `silent` joins the context at the next user prompt without waking the parent.
- * Return true when the parent's context will hold the message, false when it is dropped.
  */
 export type NotifyMode = "wake" | "turn" | "silent";
-export type NotifySend = (payload: NotifyPayload, mode: NotifyMode) => boolean | void;
+export type NotifySend = (payload: NotifyPayload, mode: NotifyMode) => void;
 
 export type NotifyTimers = {
 	setTimeout: (fn: () => void, ms: number) => unknown;
@@ -220,7 +219,11 @@ export class NotifyGate {
 		this.clearCheckIn(id);
 	}
 
-	/** True once this job's result was sent to the parent's context, so another copy would repeat it. */
+	/** The parent's context received this job's result message: another copy would repeat it. */
+	markReported(id: string): void {
+		if (this.sent.has(id)) this.reported.add(id);
+	}
+
 	wasReported(id: string): boolean {
 		return this.reported.has(id);
 	}
@@ -238,16 +241,18 @@ export class NotifyGate {
 	private flush(snap: JobSnapshot): void {
 		if (this.consumed.has(snap.id) || this.sent.has(snap.id)) return;
 		if (!this.isLive()) return;
-		let mode: NotifyMode = this.silent.has(snap.id) ? "silent" : "wake";
-		if (mode === "wake" && this.busy()) {
-			if (!this.joinsTurn()) {
+		const silent = this.silent.has(snap.id);
+		let mode: NotifyMode = silent ? "silent" : "wake";
+		if (this.busy()) {
+			// A run under way, including one the user started after an interrupt, takes it at its next turn.
+			if (this.joinsTurn()) mode = "turn";
+			else if (!silent) {
 				this.arm(snap);
 				return;
 			}
-			mode = "turn";
 		}
 		this.sent.add(snap.id);
-		if (this.deliver(buildNotifyPayload(snap, this.maxOutputBytes), mode)) this.reported.add(snap.id);
+		this.deliver(buildNotifyPayload(snap, this.maxOutputBytes), mode);
 	}
 
 	private checkIn(id: string, wrapped: boolean): void {
@@ -263,12 +268,11 @@ export class NotifyGate {
 		this.deliver(buildCheckInPayload(snap), "wake");
 	}
 
-	private deliver(payload: NotifyPayload, mode: NotifyMode): boolean {
+	private deliver(payload: NotifyPayload, mode: NotifyMode): void {
 		try {
-			return this.send(payload, mode) !== false;
+			this.send(payload, mode);
 		} catch {
 			/* stale session or sendMessage failure must not break the scheduler */
-			return false;
 		}
 	}
 
