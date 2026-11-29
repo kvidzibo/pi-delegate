@@ -230,7 +230,9 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 			if (mode === "wake") outbox.push(payload);
 			wakeHold();
 		}
-		if (mode !== "silent") track(payload);
+		// A result parked for the user's next prompt no longer counts as busy.
+		if (mode === "silent") unconfirmed.delete(resultKey(payload.details));
+		else track(payload);
 	};
 	const parentBusy = (): boolean => {
 		try {
@@ -312,6 +314,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 			} catch { /* stale session */ }
 		});
 		inRun = false;
+		awaitingDelivery(); // Prune what this run committed while that branch is current.
 	});
 	pi.on("turn_end", async (event, ctx) => {
 		const checkpoint = await checkpoints.turnEnd(event, ctx);
@@ -409,7 +412,13 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		await accounting.activate(ctx.sessionManager.getSessionId(), ctx.hasUI ? ctx.ui : undefined);
 		checkpoints.restore(_event, ctx);
 	});
-	pi.on("session_tree", (event, ctx) => { cards.restore(ctx.sessionManager.getBranch()); checkpoints.restore(event, ctx); });
+	pi.on("session_tree", (event, ctx) => {
+		cards.restore(ctx.sessionManager.getBranch());
+		checkpoints.restore(event, ctx);
+		// Another branch cannot confirm earlier deliveries: only still-queued results stay pending.
+		unconfirmed.clear();
+		for (const payload of [...turnInbox, ...outbox]) track(payload);
+	});
 	/** Runs one foreground job whose caller delivers the result itself: checkpoints and role checks. */
 	async function runAdvisor(ctx: ExtensionContext, input: {
 		kind: string; model: string; agent: AgentConfig; task: string; origin: string; timeoutMs: number; signal?: AbortSignal;
