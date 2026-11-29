@@ -235,9 +235,9 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 			assert.ok(!notices.some(notice => notice.details.jobId === job.details.jobId), "no follow-up for a busy parent");
 			return job;
 		};
-		const joined = (result: any, job: any, kept?: unknown, commit = true) => {
+		const joined = (result: any, job: any, kept?: unknown) => {
 			assert.equal(result.continue, true);
-			if (commit) branch.push(...result.entries);
+			branch.push(...result.entries);
 			assert.equal(result.entries.length, kept ? 2 : 1); if (kept) assert.equal(result.entries[0], kept);
 			assert.equal(result.entries.at(-1).type, "custom_message"); assert.equal(result.entries.at(-1).customType, NOTIFY_CUSTOM_TYPE);
 			assert.match(result.entries.at(-1).content, new RegExp(`^delegate ${job.details.jobId} done[\\s\\S]*Complete answer`));
@@ -250,17 +250,16 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		assert.equal(await turnEnd("completed"), undefined);
 		const stopped = await halt({ jobId: midRun.details.jobId });
 		assert.equal(stopped.details.ok, true); assert.match(stopped.content[0].text, /result was already sent to you as a message/);
+		assert.match(stopped.details.answer, /already sent/, "the receipt does not show the answer again");
 		const collected = await finish();
 		assert.match((await halt({ jobId: collected.details.jobId })).content[0].text, /Complete answer/, "a queued result is not reported yet");
 		assert.equal(await turnEnd("completed"), undefined, "a stopped job's queued result is withdrawn");
 		const lastTurn = await finish();
 		await handlers.get("agent_end")?.({}, testCtx);
 		joined(await handlers.get("agent_before_settle")!({ entries: [], outcome: "completed" }, testCtx), lastTurn);
-		// Results a later handler dropped or a failed run left are reported at settlement: one message wakes for all of them.
+		// Results a failed run left are reported at settlement: one message wakes for all of them.
 		await handlers.get("agent_start")?.({}, { ...testCtx, signal: new AbortController().signal });
-		const failedRuns = [await finish()];
-		joined(await turnEnd("completed"), failedRuns[0], undefined, false);
-		failedRuns.push(await finish());
+		const failedRuns = [await finish(), await finish()];
 		assert.equal(await handlers.get("agent_before_settle")!({ entries: [], outcome: "error" }, testCtx), undefined);
 		await handlers.get("agent_settled")?.({ aborted: false }, testCtx);
 		assert.deepEqual((await resultMessage(failedRuns[0].details.jobId)).options, { triggerTurn: false });

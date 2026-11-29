@@ -194,12 +194,12 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	const turnInbox: NotifyPayload[] = [];
 	// From a run's start until delegate has seen it settle: an abort is handled before anything wakes the parent.
 	let inRun = false, inTurns = false;
-	// Results proposed at a boundary this run: a later handler may still drop them before Pi commits.
-	const proposed: NotifyPayload[] = [];
-	const resultEntries = (payloads: NotifyPayload[]) => payloads.map(payload => {
-		proposed.push(payload);
-		return { type: "custom_message" as const, ...payload };
-	});
+	// Results handed to a boundary wait for Pi to commit them once every handler has run.
+	let committing = false;
+	const resultEntries = (payloads: NotifyPayload[]) => {
+		committing = true;
+		return payloads.map(payload => ({ type: "custom_message" as const, ...payload }));
+	};
 	/** A result the parent collects itself must not also arrive as a message. */
 	const withdraw = (id: string): void => {
 		for (const queue of [turnInbox, outbox]) {
@@ -270,21 +270,22 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		detachParentAbort();
 		interrupted = false;
 		inRun = inTurns = true;
+		committing = false;
 		parentSignal = ctx.signal;
 		if (parentSignal?.aborted) onParentAbort();
 		else parentSignal?.addEventListener("abort", onParentAbort, { once: true });
 	});
-	pi.on("agent_end", () => { inTurns = false; });
-	pi.on("agent_settled", (event, ctx) => {
+	pi.on("agent_end", () => { inTurns = committing = false; });
+	pi.on("turn_start", () => { committing = false; });
+	pi.on("agent_settled", (event) => {
 		inTurns = false;
 		// An abort during retry backoff or compaction after a run's turns never reaches that run's signal.
 		if (event?.aborted && !interrupted) onParentAbort();
 		detachParentAbort();
 		checkpoints.settled();
 		// Results no boundary took, as after Esc or an error, are reported as for an idle or interrupted parent.
-		const branch = sessionBranch(ctx);
-		const dropped = proposed.splice(0).filter(payload => branch && !inBranch(branch, payload.details));
-		const leftovers = [...dropped, ...turnInbox.splice(0)];
+		committing = false;
+		const leftovers = turnInbox.splice(0);
 		leftovers.forEach((payload, index) => {
 			// One wake-up carries them all: each waking message would start its own run after settling.
 			if (!interrupted && hasUI && index < leftovers.length - 1) {
@@ -375,7 +376,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		const events = pi.events;
 		if (events?.on) {
 			busyUnsubscribe = events.on("delegate:query-busy", (payload) => {
-				respondToBusyQuery(payload, shuttingDown || scheduler.active().length > 0 || scheduler.hasPendingHooks() || gate.hasPending() || turnInbox.length > 0);
+				respondToBusyQuery(payload, shuttingDown || scheduler.active().length > 0 || scheduler.hasPendingHooks() || gate.hasPending() || turnInbox.length > 0 || committing);
 			});
 		}
 		bindUi(ctx);
@@ -480,7 +481,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		sessionCtx = undefined;
 		inRun = inTurns = false;
 		turnInbox.length = 0;
-		proposed.length = 0;
+		committing = false;
 		cards.clear();
 		origins.clear();
 	});
@@ -615,11 +616,10 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 					snap = scheduler.get(jobId);
 				}
 				updateCard(snap);
-				const text = pending ? statusText(snap)
-					: reported ? `delegate ${snap.id} ${snap.status}: its result was already sent to you as a message.`
-					: buildNotifyPayload(snap, config.maxOutputBytes).content;
+				const sent = `delegate ${snap.id} ${snap.status}: its result was already sent to you as a message.`;
+				const text = pending ? statusText(snap) : reported ? sent : buildNotifyPayload(snap, config.maxOutputBytes).content;
 				return formatOutput({ text, failed: !pending && snap.failed, kind: snap.kind, model: snap.model,
-					details: uiDetails(snap, { callType: "collect", operation: kill ? "cancel" : "wrap", answer: pending ? snap.answer : statusText(snap) }) });
+					details: uiDetails(reported ? { ...snap, answer: sent } : snap, { callType: "collect", operation: kill ? "cancel" : "wrap", answer: pending ? snap.answer : reported ? sent : statusText(snap) }) });
 			} catch (error) {
 				return errorResult(error instanceof Error ? error.message : String(error));
 			}
