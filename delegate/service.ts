@@ -77,7 +77,7 @@ export function enqueueDelegate(input: {
 				try {
 					const payload = {
 						version: 2, event: "delegate.completed", runId: archive.data.runId, jobId: snap.id,
-						role: snap.kind, status: snap.status, outcome: snap.outcome,
+						role: snap.kind, status: snap.status, outcome: snap.outcome, wrapRequested: snap.wrapped === true,
 						stopReason: snap.stopReason ?? null, exitCode: snap.exitCode ?? null,
 						model: snap.model, requestedModel: archive.data.requestedModel, reasoning: agent.thinking,
 						cwd: input.identity.cwd, durationMs: archive.data.durationMs,

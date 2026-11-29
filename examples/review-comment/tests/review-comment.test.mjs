@@ -57,7 +57,7 @@ test('review comment CLI preserves review history through add, resolve and rende
     rejected(['add', history, inputFile, ...(report === undefined ? [] : [responseFile])]);
   };
   try {
-    assert.equal(ok('--version').trim(), '2.0.0');
+    assert.equal(ok('--version').trim(), '2.1.0');
     const help = ok('--help');
     for (const command of ['add', 'render', 'resolve']) assert.ok(help.includes(`review-comment.mjs ${command} `));
     const initial = add({ ...first, pr_url: `${pr}/` }, response);
@@ -69,7 +69,8 @@ test('review comment CLI preserves review history through add, resolve and rende
     assert.doesNotMatch(initial, /<script>/);
     assert.doesNotMatch(initial.split('<details><summary>Details</summary>')[0], /\*\*bold\*\*|Pipe \| newline|newline\n/);
     assert.ok(initial.includes('&#40;literal&#41; &#36;math&#36;'), 'punctuation must not invoke Forgejo math rendering');
-    for (const label of ['Validation', 'Limits', 'Outcome']) assert.ok(initial.includes(`**${label}:**`));
+    for (const label of ['Validation', 'Outcome']) assert.ok(initial.includes(`**${label}:**`));
+    assert.doesNotMatch(initial, /\*\*Limits:\*\*|None reported/, 'no limits section without limits');
     assert.match(initial, /changes_required/);
     assert.equal(statSync(history).mode & 0o777, 0o600);
     assert.equal(state().pr_url, pr);

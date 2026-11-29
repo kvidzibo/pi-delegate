@@ -197,6 +197,7 @@ The hook receives one version-2 JSON value followed by a newline on stdin:
 | `version`, `event` | `2`, `"delegate.completed"` |
 | `runId`, `jobId`, `role` | Durable run UUID, session-local job ID, configured role |
 | `status`, `stopReason`, `exitCode`, `outcome` | Worker disposition, not task correctness; cancelled workers have `failed` / `aborted` |
+| `wrapRequested` | `true` when the parent asked a running worker to wrap up early; a wrap-up request cancels a queued job instead, leaving it `false` |
 | `model`, `requestedModel`, `reasoning` | Observed/result model, configured model and accepted thinking level |
 | `cwd`, `durationMs` | Job directory and archived worker duration, excluding the hook |
 | `parentSessionId`, `toolCallId` | Originating session and invocation |
