@@ -19,9 +19,11 @@ in [`subq-whole-repo/`](subq-whole-repo/).
 
 ## Findings
 
-- **Accuracy:** five of six answers were correct. The sixth was asked for every
-  read of a variable and missed those in a test file. Of about 30 citations
-  checked, one named the wrong file. The trap question was answered correctly.
+- **Accuracy:** in the first run, five of six answers were correct. The sixth
+  was asked for every read of a variable and missed those in a test file. Of
+  about 30 citations checked, one named the wrong file. The trap question was
+  answered correctly. A later run cited the test file; its answers were not
+  otherwise checked.
 - **Caching:** prefix caching is automatic and undocumented. A cached prefix
   was still hit after about 3 minutes. The Responses endpoint reports no cached
   tokens, so use Chat Completions.

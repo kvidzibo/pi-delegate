@@ -31,7 +31,9 @@ SYSTEM = (
 
 
 def git(repo, *args):
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, check=True).stdout
+    # Drop GIT_DIR and the like, so only <repo> selects the repository.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, check=True, env=env).stdout
 
 
 def included(path):
