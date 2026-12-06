@@ -1,0 +1,109 @@
+"""Whole-repository Q&A against SubQ Savant with a cache-stable prefix.
+
+usage: askrepo.py <repo> <question>...
+
+Environment:
+  SUBQ_API_KEY  required
+  EXCLUDE       regex; tracked paths matching it are left out of the snapshot
+  SALT          text appended to the snapshot (see ../subq-whole-repo.md, "Fast and slow mode")
+
+Every tracked text file at HEAD is sent to api.subq.ai.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+API_URL = "https://api.subq.ai/v1/chat/completions"
+MODEL = "subq-savant-1.4"
+SKIP = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock"}
+MAX_FILE_BYTES = 2_000_000
+SYSTEM = (
+    "You answer questions about the repository snapshot below. Use only the snapshot. "
+    "Cite every claim as path:line. If the snapshot does not contain the answer, say so. Be concise."
+)
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, check=True).stdout
+
+
+def snapshot(repo):
+    """Return (commit, file count, text): tracked text files at HEAD, sorted, line-numbered."""
+    exclude = os.environ.get("EXCLUDE")
+    head = git(repo, "rev-parse", "HEAD").decode().strip()
+    parts = [f"# Repository snapshot at commit {head}\n"]
+    count = 0
+    for path in sorted(git(repo, "ls-tree", "-r", "--name-only", "-z", "HEAD").decode().split("\0")):
+        if not path or os.path.basename(path) in SKIP or (exclude and re.search(exclude, path)):
+            continue
+        blob = git(repo, "show", f"HEAD:{path}")
+        if b"\0" in blob or len(blob) > MAX_FILE_BYTES:
+            continue
+        try:
+            text = blob.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        body = "".join(f"{number}\t{line}\n" for number, line in enumerate(text.splitlines(), 1))
+        parts.append(f"\n===== FILE {path} =====\n{body}")
+        count += 1
+    return head, count, "".join(parts) + os.environ.get("SALT", "")
+
+
+def complete(snap, tail, max_tokens=32000):
+    """One stateless request: fixed system prompt, snapshot, then `tail`.
+
+    Returns (seconds, response JSON or None, response headers, error text or None).
+    """
+    body = {
+        "model": MODEL,
+        "reasoning_effort": "low",
+        "max_tokens": max_tokens,
+        "messages": [
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content": snap},
+            {"role": "user", "content": tail},
+        ],
+    }
+    request = urllib.request.Request(
+        API_URL,
+        json.dumps(body).encode(),
+        {
+            "Authorization": "Bearer " + os.environ["SUBQ_API_KEY"],
+            "Content-Type": "application/json",
+            "User-Agent": "askrepo-prototype",
+        },
+    )
+    started = time.time()
+    try:
+        with urllib.request.urlopen(request, timeout=1200) as response:
+            return time.time() - started, json.load(response), dict(response.headers), None
+    except urllib.error.HTTPError as error:
+        return time.time() - started, None, dict(error.headers), f"HTTP {error.code}: {error.read().decode()[:500]}"
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    repo = sys.argv[1]
+    head, count, snap = snapshot(repo)
+    delta = git(repo, "diff", "HEAD").decode(errors="replace")
+    print(f"snapshot {head[:8]}: {count} files, {len(snap):,} chars; delta {len(delta):,} chars", flush=True)
+    for question in sys.argv[2:]:
+        changes = f"# Uncommitted changes since snapshot\n{delta}\n\n" if delta.strip() else ""
+        seconds, result, _headers, error = complete(snap, f"{changes}# Question\n{question}")
+        print(f"\n######## Q: {question}")
+        if error:
+            print(f"-- {seconds:.1f}s {error}", flush=True)
+            continue
+        choice = result["choices"][0]
+        print(f"-- {seconds:.1f}s usage={json.dumps(result.get('usage'))}")
+        print(f"[finish={choice.get('finish_reason')}]\n{choice['message'].get('content')}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
