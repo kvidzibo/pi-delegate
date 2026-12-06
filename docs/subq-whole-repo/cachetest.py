@@ -7,7 +7,7 @@ trivial final question, and prints latency, cached tokens and the relay that ser
 each one.
 
 Environment (besides those of askrepo.py):
-  SNAP_CHARS  truncate the snapshot to this many characters
+  SNAP_CHARS  truncate the snapshot to this many characters, before PRE and SALT are added
   PRE         text put before the snapshot
   MAXTOK      max_tokens (default 4000)
 
@@ -29,9 +29,9 @@ def main():
     repo, calls = sys.argv[1], int(sys.argv[2])
     gap = float(sys.argv[3]) if len(sys.argv) > 3 else 0
     _head, _count, snap = askrepo.snapshot(repo)
-    snap = os.environ.get("PRE", "") + snap
     if os.environ.get("SNAP_CHARS"):
         snap = snap[: int(os.environ["SNAP_CHARS"])]
+    snap = os.environ.get("PRE", "") + snap + os.environ.get("SALT", "")
     max_tokens = int(os.environ.get("MAXTOK", "4000"))
     run = int(time.time()) % 100000
     start = time.time()
