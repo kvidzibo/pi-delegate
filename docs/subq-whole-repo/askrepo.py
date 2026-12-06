@@ -4,11 +4,11 @@ usage: askrepo.py <repo> <question>...
 
 Environment:
   SUBQ_API_KEY  required
-  EXCLUDE       regex; tracked paths matching it are left out of the snapshot and the diff
+  EXCLUDE       regex; tracked paths matching it are left out of the snapshot
   SALT          text appended to the snapshot (see ../subq-whole-repo.md, "Fast and slow mode")
 
 Sends to api.subq.ai: tracked files at HEAD that are valid UTF-8 and at most 2 MB,
-except the lockfiles in SKIP, plus the uncommitted diff of the same set of paths.
+except the lockfiles in SKIP. Uncommitted changes are not sent.
 """
 import json
 import os
@@ -67,14 +67,6 @@ def snapshot(repo):
     return head, count, "".join(parts)
 
 
-def uncommitted(repo, head):
-    """Diff of the working tree against the snapshot commit, limited to included paths."""
-    changed = [path for path in git(repo, "diff", "--name-only", "-z", head).split(b"\0") if path and included(path)]
-    if not changed:
-        return ""
-    return git(repo, "diff", head, "--", *changed).decode(errors="replace")
-
-
 def complete(snap, tail, max_tokens=32000):
     """One stateless request: fixed system prompt, snapshot, then `tail`.
 
@@ -115,11 +107,9 @@ def main():
     repo = sys.argv[1]
     head, count, snap = snapshot(repo)
     snap += os.environ.get("SALT", "")
-    delta = uncommitted(repo, head)
-    print(f"snapshot {head[:8]}: {count} files, {len(snap):,} chars; delta {len(delta):,} chars", flush=True)
+    print(f"snapshot {head[:8]}: {count} files, {len(snap):,} chars", flush=True)
     for question in sys.argv[2:]:
-        changes = f"# Uncommitted changes since snapshot\n{delta}\n\n" if delta.strip() else ""
-        seconds, result, _headers, error = complete(snap, f"{changes}# Question\n{question}")
+        seconds, result, _headers, error = complete(snap, f"# Question\n{question}")
         print(f"\n######## Q: {question}")
         if error:
             print(f"-- {seconds:.1f}s {error}", flush=True)
