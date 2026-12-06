@@ -43,7 +43,6 @@ def included(path):
 
 def snapshot(repo):
     """Return (commit, file count, text): tracked text files at HEAD, sorted, line-numbered."""
-    repo = os.fsdecode(git(repo, "rev-parse", "--show-toplevel").rstrip(b"\n"))
     head = git(repo, "rev-parse", "HEAD").decode().strip()
     parts = [f"# Repository snapshot at commit {head}\n"]
     count = 0
