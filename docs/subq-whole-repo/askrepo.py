@@ -7,8 +7,9 @@ Environment:
   EXCLUDE       regex; tracked paths matching it are left out of the snapshot
   SALT          text appended to the snapshot (see ../subq-whole-repo.md, "Fast and slow mode")
 
-Sends to api.subq.ai: tracked files at HEAD that are valid UTF-8 and at most 2 MB,
-except the lockfiles in SKIP. Uncommitted changes are not sent.
+Sends to api.subq.ai: all tracked files at HEAD of the repository containing <repo>
+that are valid UTF-8 without NUL bytes and at most 2 MB, except the lockfiles in
+SKIP. Uncommitted changes are not sent.
 """
 import json
 import os
@@ -42,26 +43,31 @@ def included(path):
 
 def snapshot(repo):
     """Return (commit, file count, text): tracked text files at HEAD, sorted, line-numbered."""
+    repo = os.fsdecode(git(repo, "rev-parse", "--show-toplevel").rstrip(b"\n"))
     head = git(repo, "rev-parse", "HEAD").decode().strip()
     parts = [f"# Repository snapshot at commit {head}\n"]
     count = 0
     paths = []
-    for entry in git(repo, "ls-tree", "-r", "-z", head).split(b"\0"):
+    for entry in git(repo, "ls-tree", "-r", "-l", "-z", "--full-tree", head).split(b"\0"):
         if not entry:
             continue
         meta, path = entry.split(b"\t", 1)
-        _mode, kind, object_id = meta.split()
-        if kind == b"blob" and included(path):  # skips submodule entries
+        _mode, kind, object_id, size = meta.split()
+        # Submodule entries are not blobs; oversized blobs are skipped unread.
+        if kind == b"blob" and int(size) <= MAX_FILE_BYTES and included(path):
             paths.append((path, object_id.decode()))
     for path, object_id in sorted(paths):
         blob = git(repo, "cat-file", "blob", object_id)
-        if b"\0" in blob or len(blob) > MAX_FILE_BYTES:
+        if b"\0" in blob:
             continue
         try:
             text = blob.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        body = "".join(f"{number}\t{line}\n" for number, line in enumerate(text.splitlines(), 1))
+        lines = text.split("\n")  # only LF ends a line, as in editors and grep
+        if lines[-1] == "":
+            lines.pop()
+        body = "".join(f"{number}\t{line}\n" for number, line in enumerate(lines, 1))
         parts.append(f"\n===== FILE {path.decode('utf-8', 'replace')} =====\n{body}")
         count += 1
     return head, count, "".join(parts)

@@ -25,13 +25,16 @@ in [`subq-whole-repo/`](subq-whole-repo/).
 - **Caching:** prefix caching is automatic and undocumented. A cached prefix
   was still hit after about 3 minutes. The Responses endpoint reports no cached
   tokens, so use Chat Completions.
-- **Fast and slow mode:** each prompt text behaved in one of two ways. Fast
-  prompts took 3–9 seconds for a trivial reply and hit the cache on every
-  repeat call; slow ones took 16–52 seconds and hit it on about 40%.
-- **Salt:** size, `max_tokens` and the question did not predict the mode.
-  Appending a line such as `# salt 1` to the snapshot changed it; 7 of 19
-  salts tried were slow. Routing by a hash of the prompt to backends of uneven
-  health would explain this, but that is an inference.
+- **Fast and slow mode:** the full snapshot behaved in one of two ways,
+  depending on its exact text. In fast mode a trivial reply took 3–9 seconds
+  and every repeat call hit the cache; in slow mode it took 16–52 seconds and
+  about 40% hit.
+- **Salt:** appending a line such as `# salt 1` to the snapshot changed the
+  mode. Of 19 salts tried, 7 started slow: 2 of 5 on the full snapshot and 5
+  of 14 on a 2K-token prompt, where two of the slow ones were fast on the
+  second call. Size, `max_tokens` and the question did not predict the mode.
+  Routing by a hash of the prompt to backends of uneven health would explain
+  this, but that is an inference.
 - **Against `recon`:** the same questions took `recon` (`gpt-6.1-terra`)
   7.5–21 seconds each, with two citations off by one line. SubQ took 4–22
   seconds in fast mode and 33–80 seconds in slow mode.
@@ -65,8 +68,9 @@ each repository.
 ## Reproduce
 
 Both scripts need `SUBQ_API_KEY`. They send tracked files at `HEAD` to
-`api.subq.ai`, leaving out files that are not valid UTF-8, files over 2 MB,
-submodules and four lockfile names (`package-lock.json`, `pnpm-lock.yaml`,
+`api.subq.ai`, whichever directory of the repository is given. Left out: files
+that are not valid UTF-8 or contain a NUL byte, files over 2 MB, submodules
+and four lockfile names (`package-lock.json`, `pnpm-lock.yaml`,
 `yarn.lock`, `uv.lock`). `EXCLUDE` takes a regular expression of further paths
 to leave out.
 

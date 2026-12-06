@@ -49,7 +49,8 @@ def main():
         zone = lowered.get("x-subq-relay-availability-zone", "?")
         task = lowered.get("x-subq-relay-task-id", "?")[:4]
         print(f"[{index}] start=+{began:6.1f}s took={seconds:5.1f}s {outcome} az={zone} task={task}", flush=True)
-        time.sleep(gap)
+        if index < calls - 1:
+            time.sleep(gap)
 
 
 if __name__ == "__main__":
