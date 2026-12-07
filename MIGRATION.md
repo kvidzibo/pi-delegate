@@ -4,7 +4,7 @@ After any update, finish outstanding jobs, then `/reload`. Keep `~/.pi/agent/del
 
 ## 0.51.0: review-comment example asks for fewer re-reviews
 
-- **Review-comment example:** generator 2.2.0 requires a re-review only for a high or critical finding or more than two mediums; lows never count. Earlier versions required one for any medium or more than two lows. Reinstall the script wherever you copied it. No history conversion is needed.
+- **Review-comment example:** generator 2.2.0 asks for a re-review after a completed review only for a high or critical finding or more than two mediums; lows never count. A failed, cancelled or possibly partial review still needs a rerun. Earlier versions required one for any medium or more than two lows. Reinstall the script wherever you copied it. No history conversion is needed.
 
 ## 0.47.0: `systemPrompt`, added rules and unsupported-field warnings
 
