@@ -109,11 +109,12 @@ test('automatic review hook records archived acceptance context and terminal rev
     assert.ok(markdown.indexOf('### Review 2') < markdown.indexOf('### Review 1'));
     assert.equal(existsSync(sentinel), false, 'neither task context nor logged text may execute shell commands');
     archive();
-    // Severities decide the next round: any medium-or-higher issue, or more than two lows.
-    accept(completion([low]), 'changes_required', '1 low', 'not required');
-    accept(completion([low, low]), 'changes_required', '2 low', 'not required');
-    accept(completion([low, low, low]), 'changes_required', '3 low', 'required');
-    accept(completion([{ ...low, severity: 'medium' }]), 'changes_required', '1 medium', 'required');
+    // Severities decide the next round: any high or critical issue, or more than two mediums. Lows never count.
+    const medium = { ...low, severity: 'medium' };
+    accept(completion([low, low, low]), 'changes_required', '3 low', 'not required');
+    accept(completion([medium, medium, low, low, low]), 'changes_required', '2 medium · 3 low', 'not required');
+    accept(completion([medium, medium, medium]), 'changes_required', '3 medium', 'required');
+    accept(completion([{ ...low, severity: 'high' }]), 'changes_required', '1 high', 'required');
     accept(completion([{ ...low, severity: 'critical' }]), 'changes_required', '1 critical', 'required');
     for (const result of ['failed', 'inconclusive']) {
       archive({ ...context, validation: [{ check: 'Parent check', result, details: 'Not passed' }] });

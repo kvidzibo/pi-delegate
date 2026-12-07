@@ -57,7 +57,7 @@ test('review comment CLI preserves review history through add, resolve and rende
     rejected(['add', history, inputFile, ...(report === undefined ? [] : [responseFile])]);
   };
   try {
-    assert.equal(ok('--version').trim(), '2.1.0');
+    assert.equal(ok('--version').trim(), '2.2.0');
     const help = ok('--help');
     for (const command of ['add', 'render', 'resolve']) assert.ok(help.includes(`review-comment.mjs ${command} `));
     const initial = add({ ...first, pr_url: `${pr}/` }, response);
