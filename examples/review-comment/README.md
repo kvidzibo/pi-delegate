@@ -60,7 +60,7 @@ Before publishing:
 
 The draft shows the latest review first, older reviews collapsed, full details and pinned source links. Headlines and resolution summaries are capped at 15 words; full text remains in Details. Findings begin `Unresolved`. A finding links to its source only when the reviewer gave a safe repository-relative `file`.
 
-**Re-review after fixes** is `required` when any finding is medium or higher, when there are more than two lows, or when the review did not complete or may be partial. Otherwise fix or dismiss the lows without another round.
+**Re-review after fixes** is `required` when any finding is high or critical, when there are more than two mediums, or when the review did not complete or may be partial. Lows never count. Otherwise fix or dismiss the remaining mediums and lows without another round.
 
 | Outcome | Meaning |
 | --- | --- |

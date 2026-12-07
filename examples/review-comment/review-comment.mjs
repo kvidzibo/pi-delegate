@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Review-comment generator 2.1.0. Node.js 22+, standard library only.
+// Review-comment generator 2.2.0. Node.js 22+, standard library only.
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 const OUTCOMES = ['clean', 'changes_required', 'incomplete', 'failed', 'not_run'];
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -327,8 +327,8 @@ function completionHook(payload) {
   const { number } = addRun(historyPath, input, summary, issues, commentPath);
   process.stderr.write(`Review comment: ${commentPath}\nHistory: ${historyPath}\n`);
   // pi-delegate returns this to the parent with the worker result.
-  const lows = issues.filter(issue => issue.severity === 'low').length;
-  const rereview = !done || partial || issues.length > lows || lows > 2;
+  const count = (...severities) => issues.filter(issue => severities.includes(issue.severity)).length;
+  const rereview = !done || partial || count('critical', 'high') > 0 || count('medium') > 2;
   const reason = !done ? ' (the review did not complete; rerun it)' : partial ? ' (the review may be partial; rerun it)' : '';
   return `Review ${number}: ${input.outcome} · Findings: ${severityCounts(issues) || (done ? '0' : 'not assessed')}\nRe-review after fixes: ${rereview ? 'required' : 'not required'}${reason}\nComment draft: ${commentPath}\n`;
 }

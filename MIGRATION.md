@@ -2,6 +2,10 @@
 
 After any update, finish outstanding jobs, then `/reload`. Keep `~/.pi/agent/delegate.json` and existing archives: no data conversion or deletion is required, apart from the [legacy settings](#removed-features-and-legacy-settings) below.
 
+## 0.51.0: review-comment example asks for fewer re-reviews
+
+- **Review-comment example:** generator 2.2.0 asks for a re-review after a completed review only for a high or critical finding or more than two mediums; lows never count. A failed, cancelled or possibly partial review still needs a rerun. Earlier versions required one for any medium or more than two lows. Reinstall the script wherever you copied it. No history conversion is needed.
+
 ## 0.47.0: `systemPrompt`, added rules and unsupported-field warnings
 
 - **Renamed:** the role field `prompt` is now `systemPrompt`. Rename it in `~/.pi/agent/delegate.json`. Until you do, a shipped role falls back to its shipped system prompt, and a custom role fails to load because it has none.
