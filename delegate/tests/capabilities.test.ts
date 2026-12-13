@@ -3,13 +3,20 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { capabilityContent, copyCapabilities, describeCapabilities, type CapabilityManifest } from "../capabilities.ts";
+import { capabilityContent, copyCapabilities, describeCapabilities, hasWriteAccess, type CapabilityManifest } from "../capabilities.ts";
 import { ArchivedRun, loadRuns, type RunIdentity } from "../archive.ts";
 import { JobCards, CARD_STATE_TYPE } from "../cards.ts";
 import { JobScheduler } from "../jobs.ts";
 import type { ChildResult } from "../../child-runtime/spawn.ts";
 
 const recon = ["read", "grep", "find", "ls", "bash"];
+
+test("implementation guidance matches Pi write/edit selections and ordered default tool modifiers", () => {
+	for (const tools of [["write"], ["read, edit"], ["*"], ["w*e"], ["*dit"], ["-bash"], ["-write,-edit,+edit"]])
+		assert.equal(hasWriteAccess(tools), true, tools.join());
+	for (const tools of [[], recon, ["Write", "mcp__*"], ["-write", "-edit"], ["+edit,-edit,-write"]])
+		assert.equal(hasWriteAccess(tools), false, tools.join());
+});
 
 test("shipped recon declares a shell, not a filesystem sandbox or verified command availability", () => {
 	const config = JSON.parse(readFileSync(new URL("../config.json", import.meta.url), "utf8"));

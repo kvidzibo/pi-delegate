@@ -354,7 +354,8 @@ export class ModelCommand {
 					.filter(([field, value]) => !isDeepStrictEqual(value, before[field as keyof AgentConfig]))) : draft);
 				this.config.agents[name] = { ...draft, tools: [...draft.tools] };
 				// Role names and enabled-role guidance live in the registered tool declaration.
-				if (adding || (before?.enabled !== false) !== (draft.enabled !== false)) this.onRolesChanged?.();
+				if (adding || (before?.enabled !== false) !== (draft.enabled !== false)
+					|| !isDeepStrictEqual(before?.tools, draft.tools)) this.onRolesChanged?.();
 				return;
 			}
 		}

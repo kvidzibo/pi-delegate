@@ -31,9 +31,20 @@ function toolNames(configuredTools: readonly string[]) {
 }
 
 export function hasWriteAccess(tools: readonly string[]): boolean {
-	return toolNames(tools).some(name => {
+	const names = toolNames(tools);
+	if (names.length && names.every(name => /^[+-]/.test(name))) {
+		// Pi modifiers start from the default tools, which include both write and edit.
+		const enabled = new Set(WRITE);
+		for (const entry of names) {
+			const tool = entry.slice(1);
+			if (entry.startsWith("-")) enabled.delete(tool);
+			else if (WRITE.includes(tool)) enabled.add(tool);
+		}
+		return enabled.size > 0;
+	}
+	return names.some(name => {
 		if (!name.includes("*")) return WRITE.includes(name);
-		// Pi treats only * as special. Only lowercase patterns can match write or edit.
+		// Only lowercase patterns can match write or edit.
 		if (!/^[a-z*]+$/.test(name)) return false;
 		const pattern = new RegExp("^" + name.replace(/\*+/g, ".*") + "$");
 		return WRITE.some(tool => pattern.test(tool));
