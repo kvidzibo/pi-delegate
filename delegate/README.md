@@ -19,6 +19,8 @@ Models come only from role configuration, for every role including reviews: the 
 
 **`/pi-delegate roles`** edits every role field listed below. Short choices cycle inline. **Save role** persists; Esc discards the draft. **Add named role** requires an explicit available model and a nonblank prompt, and starts with tools `[]`, extensions `false` and reasoning `off`.
 
+If no enabled role has `write` or `edit` (including via wildcard), the parent prompt says to keep implementation with the parent. Shell access alone does not count.
+
 **`/pi-delegate models`** is a model-first picker followed by reasoning. It saves model and reasoning separately; Roles saves them together.
 
 **Role check.** Both menus start the role once before saving a change to its model, reasoning, speed, tools or extensions, or when a role is added or re-enabled. The bulk Codex speed change checks each enabled role in turn and saves nothing unless all are accepted. The check sends one short prompt to the real provider through the normal job queue, so it uses a small amount of provider allowance and waits behind running local jobs. Esc cancels it and saves nothing. If the role does not answer, the menu shows the error and offers **Do not save** or **Save anyway**. Disabled roles and other edits are not checked.

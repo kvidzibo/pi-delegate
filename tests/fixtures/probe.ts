@@ -64,6 +64,7 @@ export default function probe(pi: ExtensionAPI) {
 		assert.deepEqual(Object.keys(tools[1].parameters.properties), ["jobId", "kill"]);
 		assert.ok(tools[0].promptGuidelines?.some(rule => rule.includes("Roles fix the model")));
 		assert.equal(tools[0].promptGuidelines?.length, 9);
+		assert.ok(tools[0].promptGuidelines?.some(rule => rule.includes("Specify allowed edits")));
 		assert.ok(!pi.getCommands().some(c => c.name === "delegate-local"));
 		// The private child extension must load under the installed Pi and append one line per call.
 		const issuesPath = join(getAgentDir(), "issues.jsonl");

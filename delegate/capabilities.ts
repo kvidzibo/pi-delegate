@@ -26,9 +26,33 @@ export function toggleRoleTool(tools: readonly string[], names: readonly string[
 	return [...expanded.filter(tool => tool !== id), ...(on ? [id] : [])];
 }
 
+function toolNames(configuredTools: readonly string[]) {
+	return configuredTools.flatMap(value => value.split(",").map(name => name.trim()).filter(Boolean));
+}
+
+export function hasWriteAccess(tools: readonly string[]): boolean {
+	const names = toolNames(tools);
+	if (names.length && names.every(name => /^[+-]/.test(name))) {
+		// Pi modifiers start from the default tools, which include both write and edit.
+		const enabled = new Set(WRITE);
+		for (const entry of names) {
+			const tool = entry.slice(1);
+			if (entry.startsWith("-")) enabled.delete(tool);
+			else if (WRITE.includes(tool)) enabled.add(tool);
+		}
+		return enabled.size > 0;
+	}
+	return names.some(name => {
+		if (!name.includes("*")) return WRITE.includes(name);
+		// Only lowercase patterns can match write or edit.
+		if (!/^[a-z*]+$/.test(name)) return false;
+		const pattern = new RegExp("^" + name.replace(/\*+/g, ".*") + "$");
+		return WRITE.some(tool => pattern.test(tool));
+	});
+}
+
 export function describeCapabilities(configuredTools: readonly string[]): CapabilityManifest {
-	// Match Pi CLI --tools parsing (join, split, trim, ignore empties), then exact-name selection.
-	const names = new Set(configuredTools.flatMap(value => value.split(",").map(name => name.trim()).filter(Boolean)));
+	const names = new Set(toolNames(configuredTools));
 	const tools = [...names].filter(fitsName).slice(0, MAX_TOOLS);
 	return { source: "configured", tools, omittedTools: names.size - tools.length,
 		shellTools: SHELL.filter(name => names.has(name)), writeTools: WRITE.filter(name => names.has(name)),

@@ -28,7 +28,7 @@ import { CARD_STATE_TYPE, JobCards, isTerminal, type CardDetails } from "./cards
 import { JobBoard, plainBoardTheme, type BoardUi } from "./board.ts";
 import { projectJobBoard } from "./panel.ts";
 import { ModelCommand, ROLE_CHECK_TASK, ROLE_CHECK_TIMEOUT_MS, roleCheckAgent } from "./model-command.ts";
-import { capabilityContent, copyCapabilities, describeCapabilities, type CapabilityManifest } from "./capabilities.ts";
+import { capabilityContent, copyCapabilities, describeCapabilities, hasWriteAccess, type CapabilityManifest } from "./capabilities.ts";
 import { copyOutcome } from "./outcomes.ts";
 import { respondToBusyQuery } from "./busy-guard.ts";
 import { FileCapacityBroker } from "./capacity.ts";
@@ -523,6 +523,22 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 	});
 
 	const enabledRoles = () => Object.keys(config.agents).filter(kind => config.agents[kind].enabled !== false).join(", ");
+	const parentGuidelines = () => {
+		const agents = Object.values(config.agents).filter(agent => agent.enabled !== false);
+		const canImplement = agents.some(agent => hasWriteAccess(agent.tools));
+		return [
+			canImplement
+				? "Before each substantial task, assess delegate: hand isolated work to a child when it saves parent context or time. Small or tightly coupled edits stay with the parent."
+				: "No enabled delegate role has write or edit. Implementation stays with the parent. Delegate isolated non-editing work when it saves time or context.",
+			"The parent keeps architecture and security decisions, ambiguity resolution, destructive or external actions, integration, final validation and the final answer.",
+			...agents.flatMap(agent => agent.parentGuideline ? [agent.parentGuideline] : []),
+			"Roles fix the model. Never work around a disabled role or present one model's result as another's; if a different model is needed, tell the user to configure it with /pi-delegate roles.",
+			"Give every child a self-contained task: goal, exact cwd/targets, relevant context, required evidence or checks, acceptance criteria and stop rules. Nothing is added automatically, so supply diffs and artifacts as file paths. State which validation commands are allowed."
+				+ (canImplement ? " Specify allowed edits and give parallel children disjoint files and scopes." : ""),
+			"Child results are evidence, not proof: inspect each result and diff, rerun fast checks and validate the integrated result.",
+			...config.parentGuidelines,
+		];
+	};
 	const registerDelegateTool = () => pi.registerTool({
 		name: "delegate",
 		label: "Delegate",
@@ -530,15 +546,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		description:
 			`Start a background child agent. Roles: ${enabledRoles()}. Returns a jobId at once; the result arrives later as a message that resumes you. Do independent work or end your turn immediately. Never wait within a response, poll or sleep. Long-running children send status check-ins. No nesting.`,
 		promptSnippet: "Start a background child agent.",
-		promptGuidelines: [
-			"Before each substantial task, assess delegate: hand isolated work to a child when it saves parent context or time. Small or tightly coupled edits stay with the parent.",
-			"The parent keeps architecture and security decisions, ambiguity resolution, destructive or external actions, integration, final validation and the final answer.",
-			...Object.values(config.agents).flatMap(agent => agent.enabled !== false && agent.parentGuideline ? [agent.parentGuideline] : []),
-			"Roles fix the model. Never work around a disabled role or present one model's result as another's; if a different model is needed, tell the user to configure it with /pi-delegate roles.",
-			"Give every child a self-contained task: goal, exact cwd/targets, relevant context, required evidence or checks, acceptance criteria and stop rules. Nothing is added automatically, so supply diffs and artifacts as file paths. State which edits and which validation commands are allowed. Give parallel children disjoint files and scopes.",
-			"Child results are evidence, not proof: inspect each result and diff, rerun fast checks and validate the integrated result.",
-			...config.parentGuidelines,
-		],
+		promptGuidelines: parentGuidelines(),
 		parameters: Type.Object({
 			kind: Type.String({ description: `Role: ${enabledRoles()}.` }),
 			task: Type.String({ description: "Self-contained task for the child. Max 20000 chars." }),
