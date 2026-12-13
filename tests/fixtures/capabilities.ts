@@ -35,7 +35,7 @@ export async function capabilitiesProbe(pi: ExtensionAPI, ctx: ExtensionCommandC
 	const theme: any = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
 	try {
 		for (const [index, overlay] of [undefined, ["read"], ["read, bash, BASH", "unknown"]].entries()) {
-			writeFileSync(configPath, JSON.stringify({ agents: { recon: { model: "hosted/mock", ...(overlay ? { tools: overlay } : {}) } } }), { flag: "wx", mode: 0o600 });
+			writeFileSync(configPath, JSON.stringify({ agents: { implement: { enabled: false }, recon: { model: "hosted/mock", ...(overlay ? { tools: overlay } : {}) } } }), { flag: "wx", mode: 0o600 });
 			process.env.PI_DELEGATE_SKIP_USER_CONFIG = "0";
 			const tools = overlay ?? shipped, expected = describeCapabilities(tools);
 			let tool: any, seq = 0;
@@ -47,6 +47,7 @@ export async function capabilitiesProbe(pi: ExtensionAPI, ctx: ExtensionCommandC
 				runs.push({ input, resolve });
 				input.signal?.addEventListener("abort", () => resolve({ text: "Cancelled", exitCode: 1, stopReason: "aborted", stderrTail: "" }), { once: true });
 			}));
+			assert.ok(tool.promptGuidelines.some((rule: string) => rule.includes("Implementation stays with the parent")));
 			const testCtx: any = { ...ctx, hasUI: false, sessionManager: { getSessionId: () => `capabilities-${index}`, getSessionFile: () => undefined, getBranch: () => [] } };
 			const call = (params: object, onUpdate?: (result: any) => void) => tool.execute(`cap-${index}-${++seq}`, params, undefined, onUpdate, testCtx);
 			const check = (result: any) => {
