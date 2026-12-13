@@ -96,6 +96,7 @@ export async function resultProbe(pi: ExtensionAPI, ctx: ExtensionCommandContext
 		assert.equal(result.details.durationMs, undefined);
 		assert.ok(result.content[0].text.startsWith(`${delegateTargetLine(result.details.kind, result.details.model)}\n\ndelegate ${result.details.jobId} ${status}`));
 		assert.doesNotMatch(result.content[0].text, /jobId waits|timeoutMs/);
+		assert.match(result.content[0].text, /cannot arrive mid-response.*end your turn now.*resumes you automatically/);
 		assert.ok(result.details.runId && result.details.sessionFile && result.details.originToolCallId);
 	};
 	assert.equal(formatDuration(276000), "4m 36s");

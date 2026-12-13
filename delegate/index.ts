@@ -14,7 +14,7 @@ import {
 	knownKind,
 } from "./display.ts";
 import { JobScheduler, parseDelegateCall, parseStopCall, type JobSnapshot } from "./jobs.ts";
-import { NOTIFY_CUSTOM_TYPE, NotifyGate, buildNotifyPayload, statusText, type NotifyDetails, type NotifyMode, type NotifyPayload } from "./notify.ts";
+import { NOTIFY_CUSTOM_TYPE, NotifyGate, buildNotifyPayload, pendingText, statusText, type NotifyDetails, type NotifyMode, type NotifyPayload } from "./notify.ts";
 import { runChild } from "./spawn.ts";
 import { agentPrompt, enqueueDelegate, signedInSpeed } from "./service.ts";
 import { Accounting } from "./accounting.ts";
@@ -528,7 +528,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		label: "Delegate",
 		renderShell: "self",
 		description:
-			`Start a background child agent. Roles: ${enabledRoles()}. Returns a jobId at once; the result arrives later as a message that resumes you. Do not poll or sleep: do independent work or end your turn. Long-running children send status check-ins. No nesting.`,
+			`Start a background child agent. Roles: ${enabledRoles()}. Returns a jobId at once; the result arrives later as a message that resumes you. Do independent work or end your turn immediately. Never wait within a response, poll or sleep. Long-running children send status check-ins. No nesting.`,
 		promptSnippet: "Start a background child agent.",
 		promptGuidelines: [
 			"Before each substantial task, assess delegate: hand isolated work to a child when it saves parent context or time. Small or tightly coupled edits stay with the parent.",
@@ -601,7 +601,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 					return formatOutput({ text: buildNotifyPayload(snap, config.maxOutputBytes).content, failed: snap.failed, kind: snap.kind, model: snap.model,
 						details: uiDetails(snap, { exitCode: snap.exitCode ?? (snap.failed ? 1 : 0), answer: statusText(snap) }) });
 				}
-				return formatOutput({ text: statusText(snap), failed: false, kind: snap.kind, model: snap.model,
+				return formatOutput({ text: pendingText(snap), failed: false, kind: snap.kind, model: snap.model,
 					details: uiDetails(snap) });
 			} catch (error) {
 				cards.forget(toolCallId);
@@ -656,7 +656,7 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 				updateCard(snap);
 				const sent = `delegate ${snap.id} ${snap.status}: its result was already sent to you as a message.`;
 				const receipt = reported ? { alreadySent: true } : {};
-				const text = pending ? statusText(snap) : reported ? sent : buildNotifyPayload(snap, config.maxOutputBytes).content;
+				const text = pending ? pendingText(snap) : reported ? sent : buildNotifyPayload(snap, config.maxOutputBytes).content;
 				return formatOutput({ text, failed: !pending && snap.failed, kind: snap.kind, model: snap.model,
 					details: uiDetails(reported ? { ...snap, answer: sent } : snap, { callType: "collect", operation: kill ? "cancel" : "wrap", ...receipt, answer: pending ? snap.answer : reported ? sent : statusText(snap) }) });
 			} catch (error) {

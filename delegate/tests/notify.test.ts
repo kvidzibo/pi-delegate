@@ -283,7 +283,7 @@ test("an idle parent is checked in on a running child, sooner after a wrap-up re
 	assert.equal(sent[0].display, false);
 	assert.equal(sent[0].content, buildCheckInPayload(current).content);
 	assert.equal(buildCheckInPayload(current, 605_000).content,
-		"delegate d0001 running 10m 5s · recon · quiet 4s\n✓ read a.ts\ncurrent: bash npm test\nKeep waiting or call delegate_stop.");
+		"delegate d0001 running 10m 5s · recon · quiet 4s\n✓ read a.ts\ncurrent: bash npm test\nResults cannot arrive mid-response. If no independent work remains, end your turn now with a brief status. The result resumes you automatically.\nUse delegate_stop only to wrap up or cancel.");
 	assert.deepEqual(timers.delays, [300]);
 
 	current = { ...current, wrapped: true };
