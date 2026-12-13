@@ -92,6 +92,10 @@ export function statusText(snap: JobSnapshot, now = Date.now()): string {
 	return snap.resourceError ? `${snap.resourceError}\n\n${answer}` : answer;
 }
 
+export function pendingText(snap: JobSnapshot, now = Date.now()): string {
+	return `${statusText(snap, now)}\nResults cannot arrive mid-response. If no independent work remains, end your turn now with a brief status. The result resumes you automatically.`;
+}
+
 function notifyDetails(snap: JobSnapshot, status: string): NotifyDetails {
 	return { jobId: snap.id, kind: snap.kind, model: snap.model, status, failed: snap.failed, preview: notifyPreview(snap), ...(snap.archive?.runId ? { runId: snap.archive.runId } : {}) };
 }
@@ -123,7 +127,7 @@ export function buildNotifyPayload(snap: JobSnapshot, maxBytes?: number): Notify
 export function buildCheckInPayload(snap: JobSnapshot, now = Date.now()): NotifyPayload {
 	return {
 		customType: NOTIFY_CUSTOM_TYPE,
-		content: `${statusText(snap, now)}\nKeep waiting or call delegate_stop.`,
+		content: `${pendingText(snap, now)}\nUse delegate_stop only to wrap up or cancel.`,
 		display: false,
 		details: notifyDetails(snap, snap.status),
 	};
