@@ -48,6 +48,7 @@ export async function capabilitiesProbe(pi: ExtensionAPI, ctx: ExtensionCommandC
 				input.signal?.addEventListener("abort", () => resolve({ text: "Cancelled", exitCode: 1, stopReason: "aborted", stderrTail: "" }), { once: true });
 			}));
 			assert.ok(tool.promptGuidelines.some((rule: string) => rule.includes("Implementation stays with the parent")));
+			assert.doesNotMatch(tool.promptGuidelines.join("\n"), /delegate kind implement|Specify allowed edits/);
 			const testCtx: any = { ...ctx, hasUI: false, sessionManager: { getSessionId: () => `capabilities-${index}`, getSessionFile: () => undefined, getBranch: () => [] } };
 			const call = (params: object, onUpdate?: (result: any) => void) => tool.execute(`cap-${index}-${++seq}`, params, undefined, onUpdate, testCtx);
 			const check = (result: any) => {

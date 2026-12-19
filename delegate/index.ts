@@ -528,14 +528,14 @@ export default function delegate(pi: ExtensionAPI, childRunner: typeof runChild 
 		const canImplement = agents.some(agent => hasWriteAccess(agent.tools));
 		return [
 			canImplement
-				? "Before each substantial task, assess delegate: hand isolated work to a child when it saves parent context or time. Small or tightly coupled edits stay with the parent."
-				: "No enabled delegate role has write or edit. Implementation stays with the parent. Delegate isolated non-editing work when it saves time or context.",
-			"The parent keeps architecture and security decisions, ambiguity resolution, destructive or external actions, integration, final validation and the final answer.",
+				? "Before each substantial task, delegate isolated work if it saves time or context. Keep small or tightly coupled edits."
+				: "Implementation stays with the parent (no write/edit roles enabled). Delegate isolated non-editing work if it saves time or context.",
+			"The parent owns architecture, security, ambiguity resolution, destructive or external actions, integration, final validation and the final answer.",
 			...agents.flatMap(agent => agent.parentGuideline ? [agent.parentGuideline] : []),
-			"Roles fix the model. Never work around a disabled role or present one model's result as another's; if a different model is needed, tell the user to configure it with /pi-delegate roles.",
-			"Give every child a self-contained task: goal, exact cwd/targets, relevant context, required evidence or checks, acceptance criteria and stop rules. Nothing is added automatically, so supply diffs and artifacts as file paths. State which validation commands are allowed."
-				+ (canImplement ? " Specify allowed edits and give parallel children disjoint files and scopes." : ""),
-			"Child results are evidence, not proof: inspect each result and diff, rerun fast checks and validate the integrated result.",
+			"Roles fix the model. Never bypass disabled roles or misattribute results. For model changes, direct users to /pi-delegate roles.",
+			"Make each delegate task self-contained: goal, exact cwd/targets, context, required evidence/checks, allowed validation commands, acceptance criteria, stop rules and diff/artifact paths."
+				+ (canImplement ? " Specify allowed edits; give parallel children disjoint files and scopes." : ""),
+			"Verify delegate results and diffs, rerun fast checks and test the integrated result.",
 			...config.parentGuidelines,
 		];
 	};
