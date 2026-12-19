@@ -1,6 +1,6 @@
 # Model intelligence and cost comparison
 
-**Last updated:** 2026-12-13 (UTC). All 10 models verified against [Artificial Analysis Intelligence Index v5.0.2](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index).
+**Last updated:** 2026-12-19 (UTC). All 10 models verified against [Artificial Analysis Intelligence Index v5.1](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index).
 
 A reference snapshot for choosing delegate models, not measured Pi-delegate performance or an automatic role configuration. Model availability and supported reasoning levels depend on your provider; select them in `/pi-delegate roles`.
 
@@ -8,15 +8,15 @@ Each cell: **score / USD per benchmark task**, rounded to the nearest point and 
 
 | Thinking | Terra 6.1 | Sol 6.2 | Luna 6 | Astra 6.3 | Gemini 4 Neon | Grok 4.7 | Haiku 5.5 | Sonnet 5.5 | Opus 5.5 | Fable 5.2 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| None | 30 / $0.226 | — | 9 / $0.098 | — | — | — | — | — | — | — |
-| Low | 29 / $0.071 | 41 / $0.184 | 10 / $0.006 | 43 / $0.385 | 44 / $0.882 | 31 / $3.719 | 19 / $0.125 | 26 / $0.511 | 35 / $0.976 | 54 / $3.097 |
-| Medium | 38 / $0.169 | 52 / $0.406 | 18 / $0.046 | 57 / $1.014 | 55 / $1.905 | — | 25 / $0.344 | 31 / $0.781 | 48 / $2.451 | 56 / $3.803 |
-| High | 43 / $0.259 | 55 / $0.564 | 21 / $0.084 | 61 / $1.951 | 60 / $3.743 | 35 / $9.391 | 30 / $0.661 | 41 / $1.636 | 52 / $3.465 | 62 / $9.078 |
-| Xhigh | 45 / $0.401 | 56 / $0.648 | 23 / $0.135 | 62 / $2.737 | 62 / $6.445 | 35 / $12.425 | 35 / $1.092 | 50 / $4.092 | 58 / $6.047 | 62 / $14.829 |
-| Max | 51 / $0.961 | 57 / $1.014 | 28 / $0.204 | 64 / $6.131 | — | — | 37 / $1.865 | 55 / $10.021 | 59 / $10.036 | 65 / $26.539 |
-| Persistent | — | — | — | 63 / $18.534 | — | — | — | — | — | — |
+| None | 28 / $0.269 | — | 9 / $0.160 | — | — | — | — | — | — | — |
+| Low | 25 / $0.078 | 36 / $0.220 | 9 / $0.005 | 39 / $0.408 | 39 / $1.016 | 28 / $4.276 | 17 / $0.184 | 23 / $0.628 | 32 / $1.164 | 51 / $3.740 |
+| Medium | 34 / $0.204 | 48 / $0.474 | 16 / $0.052 | 54 / $1.205 | 51 / $2.179 | — | 22 / $0.463 | 28 / $0.941 | 45 / $2.912 | 54 / $4.612 |
+| High | 38 / $0.312 | 51 / $0.648 | 19 / $0.106 | 58 / $2.392 | 57 / $4.389 | 33 / $11.312 | 26 / $0.836 | 38 / $1.980 | 48 / $4.167 | 58 / $11.003 |
+| Xhigh | 41 / $0.459 | 52 / $0.733 | 21 / $0.160 | 59 / $3.367 | 59 / $7.521 | 34 / $14.886 | 31 / $1.329 | 46 / $4.964 | 54 / $7.398 | 59 / $18.260 |
+| Max | 47 / $1.082 | 54 / $1.142 | 24 / $0.270 | 61 / $8.065 | — | — | 34 / $2.281 | 52 / $12.248 | 55 / $12.222 | 62 / $32.630 |
+| Persistent | — | — | — | — | — | — | — | — | — | — |
 
-Effort labels aren’t equivalent across providers. None means non-reasoning. Artificial Analysis lists Persistent only for Astra 6.3. It labels Sonnet, Opus, and Fable results “Default Fallback” and Haiku results by effort alone.
+Effort labels aren’t equivalent across providers. None means non-reasoning. Artificial Analysis lists Persistent only for Astra 6.3, but reports no v5.1 score or task cost for it. It labels Sonnet, Opus, and Fable results “Default Fallback” and Haiku results by effort alone.
 
 Haiku 5.5 has [5× higher token rates for prompts over 100k tokens](https://artificialanalysis.ai/articles/claude-haiku-5-5).
 
