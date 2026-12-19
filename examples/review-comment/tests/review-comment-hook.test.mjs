@@ -193,6 +193,25 @@ test('automatic review hook records archived acceptance context and terminal rev
     }
     assert.deepEqual(state().runs.map(run => run.number), state().runs.map((_, index) => index + 1));
     assert.deepEqual(readdirSync(directory).sort(), ['comment.md', 'history.json']);
+
+    // The local loop uses the same severity rules without inventing hosted links.
+    archive({ ...context, repository: 'local' });
+    reject(completion()); // Never mix local and PR history.
+    const local = join(cwd, 'local');
+    assert.equal(spawnSync('git', ['init', '-b', 'main', local]).status, 0);
+    directory = join(local, '.git', 'pi-review-comment');
+    history = join(directory, 'history.json');
+    comment = join(directory, 'comment.md');
+    const run = accept(completion([finding], { cwd: local }), 'changes_required', '1 high', 'required');
+    assert.equal(run.input.pr_url, 'local');
+    const fix = spawnSync(process.execPath, [script, 'resolve', history, run.input.id, '1', `Fixed in ${head}`, comment]);
+    assert.equal(fix.status, 0, fix.stderr.toString());
+    accept(completion([], { cwd: local }), 'clean', '0', 'not required');
+    const report = readFileSync(comment, 'utf8');
+    assert.ok(report.includes(`${base}…${head}`) && report.includes(`Fixed in ${head}`));
+    assert.doesNotMatch(report, /href=|\]\(/);
+    assert.equal(spawnSync('git', ['-C', local, 'remote', 'add', 'origin', repository]).status, 0);
+    reject(completion([], { cwd: local }));
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
