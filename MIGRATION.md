@@ -2,6 +2,10 @@
 
 After any update, finish outstanding jobs, then `/reload`. Keep `~/.pi/agent/delegate.json` and existing archives: no data conversion or deletion is required, apart from the [legacy settings](#removed-features-and-legacy-settings) below.
 
+## 0.53.0: local review reports
+
+The opt-in [review-comment generator](examples/review-comment/README.md#review-workflow) 2.3.0 accepts `"repository":"local"` for Git repositories without remotes. Hosted reviews are unchanged. Update any copied script before using local mode; older versions cannot read local history.
+
 ## 0.52.0: reviewer reports deprecated usage and unneeded code
 
 - **Review prompt:** the shipped `review` role now also logs deprecated APIs the change newly uses and unneeded code it adds or leaves behind, rated low unless they cause another defect. Expect more low findings; the review-comment example never asks for a re-review because of lows. A custom `agents.review.systemPrompt` is unaffected: adapt it yourself.

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Review-comment generator 2.2.0. Node.js 22+, standard library only.
+// Review-comment generator 2.3.0. Node.js 22+, standard library only.
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const OUTCOMES = ['clean', 'changes_required', 'incomplete', 'failed', 'not_run'];
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -19,7 +19,7 @@ Usage:
   review-comment.mjs render HISTORY.json [COMMENT.md]
   review-comment.mjs --version
 
-Writes private per-PR JSON history and prints the full Markdown comment.
+Writes private JSON history and prints the review report for a PR or local task.
 Never posts or accesses the network. See the adjacent README.md for setup and input fields.
 `;
 
@@ -42,6 +42,7 @@ function strings(value, label) {
   value.forEach(item => string(item, label));
 }
 function prInfo(value) {
+  if (value === 'local') return { url: value, repo: null };
   string(value, 'pr_url');
   requireThat(/^https?:\/\//.test(value) && !/\s/.test(value), 'pr_url: expected an absolute HTTP(S) URL without whitespace');
   const url = new URL(value);
@@ -164,7 +165,12 @@ function fullText(value, repo) {
 function urlPart(value) {
   return encodeURIComponent(value).replace(/[!'()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
 }
+function diffText({ base, head }, repo) {
+  if (!repo) return `\`${base}…${head}\``;
+  return `[\`${base.slice(0, 7)}…${head.slice(0, 7)}\`](${repo}/compare/${base}...${head})`;
+}
 function resolutionText(value, repo) {
+  if (!repo) return text(value);
   // Only full commit IDs become links; all other text is escaped, never raw Markdown.
   return text(value).replace(/\b(?:[a-f0-9]{64}|[a-f0-9]{40})\b/g, sha => `[\`${sha.slice(0, 7)}\`](${repo}/commit/${sha})`);
 }
@@ -184,13 +190,13 @@ function render(history) {
     const { input, summary, issues } = run;
     const issueSummary = severityCounts(issues) || (summary === null ? 'not assessed' : '0');
     // Only a safe repository-relative path becomes a pinned link.
-    const sources = issues.map(issue => issue.file && safePath(issue.file)
+    const sources = issues.map(issue => pr.repo && issue.file && safePath(issue.file)
       ? `${pr.repo}/${pr.github ? 'blob' : 'src/commit'}/${input.head}/${issue.file.split('/').map(urlPart).join('/')}${issue.line ? `#L${issue.line}` : ''}` : null);
     const lines = input.outcome === 'not_run'
       ? [`### Review ${run.number} — Not run`, `**Outcome:** ${input.outcome}`]
       : [
         `### Review ${run.number} — ${text(input.model.includes('/') ? input.model.slice(input.model.indexOf('/') + 1) : input.model)} · Reasoning: ${text(input.reasoning)}`,
-        `**Outcome:** ${input.outcome} · **Duration:** ${input.duration_ms === null ? 'Unknown' : `${Math.round(input.duration_ms / 1000)}s`} · **Diff:** [\`${input.base.slice(0, 7)}…${input.head.slice(0, 7)}\`](${pr.repo}/compare/${input.base}...${input.head})`,
+        `**Outcome:** ${input.outcome} · **Duration:** ${input.duration_ms === null ? 'Unknown' : `${Math.round(input.duration_ms / 1000)}s`} · **Diff:** ${diffText(input, pr.repo)}`,
       ];
     lines.push('', `**Findings:** ${issueSummary}`);
     if (issues.length) {
@@ -281,7 +287,12 @@ function completionHook(payload) {
   object(context, ['repository', 'base', 'head', 'validation'], 'hook context');
   validateChecks(context.validation, 'parent validation');
   const target = prInfo(context.repository);
-  requireThat(target.url === target.repo, 'hook context: use a repository URL, not a PR URL');
+  if (target.repo) {
+    requireThat(target.url === target.repo, 'hook context: use a repository URL, not a PR URL');
+  } else {
+    const remotes = execFileSync('git', ['-C', payload.cwd, 'remote'], { encoding: 'utf8', timeout: 5000 });
+    requireThat(!remotes.trim(), 'hook context: local review requires a repository without remotes');
+  }
   // One JSON line per log_an_issue call; the file is absent when none was logged.
   const issues = existsSync(payload.paths.issues)
     ? readFileSync(payload.paths.issues, 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line, (_key, value) => typeof value === 'string' ? printable(value) : value))
@@ -289,7 +300,7 @@ function completionHook(payload) {
   const done = payload.status === 'done';
   const summary = done ? printable(payload.response.text).trim() || 'No summary returned.' : null;
   const input = {
-    pr_url: target.repo, id: payload.runId, model: payload.model ?? payload.requestedModel ?? 'Unknown',
+    pr_url: target.url, id: payload.runId, model: payload.model ?? payload.requestedModel ?? 'Unknown',
     reasoning: payload.reasoning ?? 'Unknown', duration_ms: payload.durationMs ?? null,
     base: context.base, head: context.head, outcome: !done ? 'failed' : issues.length ? 'changes_required' : 'clean',
     validation: context.validation.map(check => `${check.check}: ${check.result}${check.details ? ` — ${check.details}` : ''}`), limits: [],
