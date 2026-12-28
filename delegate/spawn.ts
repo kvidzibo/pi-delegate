@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,11 +99,11 @@ export function delegateLogPath(env: NodeJS.Dict<string> = process.env): string 
 	return join(stateHome, "pi-delegate", "delegate.log");
 }
 
-/** Moves the log from its pre-0.54.0 location unless the new one already exists. */
+/** Moves a regular log file from its pre-0.54.0 location unless the new one already exists. */
 function moveLegacyLog(path: string): void {
 	const legacy = join(homedir(), ".pi", "agent", "delegate.log");
-	if (existsSync(path) || !existsSync(legacy)) return;
 	try {
+		if (existsSync(path) || !lstatSync(legacy, { throwIfNoEntry: false })?.isFile()) return;
 		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 		renameSync(legacy, path);
 	} catch {
@@ -111,12 +111,38 @@ function moveLegacyLog(path: string): void {
 	}
 }
 
-/** Appends one JSON line, first renaming a log it would push past maxBytes to `<path>.1`. */
+/** Renames a log that `added` bytes would push past maxBytes to `<path>.1`. Pi processes share the log, so only one may rotate it. */
+function rotateLog(path: string, added: number, maxBytes: number): void {
+	const full = () => {
+		const stat = statSync(path, { throwIfNoEntry: false });
+		return Boolean(stat?.isFile() && stat.size > 0 && stat.size + added > maxBytes);
+	};
+	if (!full()) return;
+	const target = realpathSync(path); // Keep a symlinked log linked.
+	const lock = `${target}.lock`;
+	try {
+		mkdirSync(lock);
+	} catch (error) {
+		// Another process is rotating, or died doing so; a later append retries.
+		if ((error as NodeJS.ErrnoException).code === "EEXIST" && Date.now() - statSync(lock).mtimeMs > 60_000) rmdirSync(lock);
+		return;
+	}
+	try {
+		if (full()) renameSync(target, `${target}.1`); // Another process may have rotated before we got the lock.
+	} finally {
+		rmdirSync(lock);
+	}
+}
+
+/** Appends one JSON line, rotating first if needed. A failed rotation never drops the record. */
 export function appendDelegateLog(path: string, record: Record<string, unknown>, maxBytes = LOG_MAX_BYTES): void {
 	const line = `${JSON.stringify(record)}\n`;
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	const stat = statSync(path, { throwIfNoEntry: false });
-	if (stat?.isFile() && stat.size > 0 && stat.size + Buffer.byteLength(line) > maxBytes) renameSync(path, `${path}.1`);
+	try {
+		rotateLog(path, Buffer.byteLength(line), maxBytes);
+	} catch {
+		/* keep appending to the current file */
+	}
 	appendFileSync(path, line, { encoding: "utf8", mode: 0o600 });
 }
 

@@ -80,7 +80,7 @@ test("delegate log path follows XDG_STATE_HOME, override and disable", () => {
 	const fallback = join(homedir(), ".local", "state", "pi-delegate", "delegate.log");
 	assert.equal(delegateLogPath({}), fallback);
 	assert.equal(delegateLogPath({ XDG_STATE_HOME: "relative" }), fallback);
-	assert.equal(delegateLogPath({ XDG_STATE_HOME: "/state" }), "/state/pi-delegate/delegate.log");
+	assert.equal(delegateLogPath({ XDG_STATE_HOME: "/state" }), join("/state", "pi-delegate", "delegate.log"));
 	assert.equal(delegateLogPath({ XDG_STATE_HOME: "/state", PI_DELEGATE_LOG: "/tmp/delegate.log" }), "/tmp/delegate.log");
 	assert.equal(delegateLogPath({ PI_DELEGATE_LOG: "0" }), undefined);
 	assert.equal(delegateLogPath({ PI_DELEGATE_LOG: "/tmp/delegate.log" }), "/tmp/delegate.log");
@@ -116,6 +116,10 @@ test("delegate log rotates at the limit and keeps one old file", () => {
 		assert.equal(readFileSync(path, "utf8"), '{"n":5}\n');
 		assert.equal(readFileSync(`${path}.1`, "utf8"), '{"n":3}\n{"n":4}\n');
 		assert.deepEqual(readdirSync(dir).sort(), ["delegate.log", "delegate.log.1"]);
+
+		mkdirSync(`${path}.lock`); // Another process is rotating.
+		for (let n = 6; n <= 7; n++) appendDelegateLog(path, { n }, 16);
+		assert.equal(readFileSync(path, "utf8"), '{"n":5}\n{"n":6}\n{"n":7}\n', "Records are kept when rotation is not possible");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -128,14 +132,15 @@ test("a child run moves the old log once and writes only to the new path", async
 	const path = join(home, ".local", "state", "pi-delegate", "delegate.log");
 	const script = join(home, "pi.mjs");
 	const prompt = join(home, "prompt.md");
-	const oldHome = process.env.HOME;
+	const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+	const oldHome = process.env[homeKey];
 	const oldScript = process.argv[1];
 	try {
 		mkdirSync(agent, { recursive: true });
 		writeFileSync(legacy, '{"old":1}\n');
 		writeFileSync(script, "process.exit(3);\n");
 		writeFileSync(prompt, "Prompt");
-		process.env.HOME = home;
+		process.env[homeKey] = home;
 		process.argv[1] = script;
 		const run = () => runChild({
 			task: "secret", cwd: home, model: "test", thinking: "off", tools: [], hardTimeoutMs: 0, maxOutputBytes: 1024,
@@ -153,7 +158,7 @@ test("a child run moves the old log once and writes only to the new path", async
 		assert.equal(readFileSync(legacy, "utf8"), "later\n", "An existing new log is never replaced");
 		assert.equal(readFileSync(path, "utf8").trimEnd().split("\n").length, 3);
 	} finally {
-		if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+		if (oldHome === undefined) delete process.env[homeKey]; else process.env[homeKey] = oldHome;
 		process.argv[1] = oldScript!;
 		rmSync(home, { recursive: true, force: true });
 	}
