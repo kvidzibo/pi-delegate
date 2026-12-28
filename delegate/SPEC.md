@@ -173,7 +173,7 @@ Runtime execution/headroom guard APIs have been retired; both runtime entry poin
 
 Env: `PI_DELEGATE_CHILD=1`, `PI_DELEGATE_CHILD_DEPTH=1`.
 
-Child is the current `pi` CLI (or `node <pi-script>`) plus those flags. Local workers load the source lease helper explicitly; there is no packaged host/helper injection. Never a vendor CLI (`codex`, `claude`, …). On child end, append one JSON line to `~/.pi/agent/delegate.log` (`PI_DELEGATE_LOG=0` off, `PI_DELEGATE_LOG=/path` override). Record cmd/args, pid, hardTimeout/duration, exit, stopReason, JSONL event types, stderr. If assistant text is empty, tool result text is that dump.
+Child is the current `pi` CLI (or `node <pi-script>`) plus those flags. Local workers load the source lease helper explicitly; there is no packaged host/helper injection. Never a vendor CLI (`codex`, `claude`, …). On child end, append one JSON line to `$XDG_STATE_HOME/pi-delegate/delegate.log` (`~/.local/state` when unset or relative; `PI_DELEGATE_LOG=0` off, `PI_DELEGATE_LOG=/path` override). An override is only appended to. Before an append would take the default log past 5 MB, rename it to `<path>.1`, replacing any older one; symlinked logs are not rotated. A `<path>.lock` directory stops concurrent Pi processes rotating twice; it never expires, so remove one left by a crash to resume rotation. First move an existing regular file `~/.pi/agent/delegate.log` to the default path unless the new log or its `.1` exists. A failed move or rotation leaves the file and does not stop logging. Record cmd/args, pid, hardTimeout/duration, exit, stopReason, JSONL event types, stderr. If assistant text is empty, tool result text is that dump.
 
 ## Durable accounting
 

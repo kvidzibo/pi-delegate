@@ -1,6 +1,6 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, linkSync, lstatSync, mkdirSync, renameSync, rmdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runPiChild, type ChildControl, type ChildResult } from "../child-runtime/spawn.ts";
 import type { InheritedLease } from "../child-runtime/lease.ts";
@@ -10,6 +10,7 @@ import { providerExtension } from "./provider-extension.ts";
 
 const SERVICE_TIER_EXTENSION = fileURLToPath(new URL("../child-runtime/service-tier.ts", import.meta.url));
 const ISSUE_LOG_EXTENSION = fileURLToPath(new URL("../child-runtime/issue-log.ts", import.meta.url));
+const LOG_MAX_BYTES = 5 * 1024 * 1024;
 
 export interface ChildArgsInput {
 	model: string;
@@ -92,17 +93,66 @@ export function delegateLogPath(env: NodeJS.Dict<string> = process.env): string 
 	if (typeof env.PI_DELEGATE_LOG === "string" && env.PI_DELEGATE_LOG.length > 0) {
 		return env.PI_DELEGATE_LOG;
 	}
-	return join(homedir(), ".pi", "agent", "delegate.log");
+	// The XDG spec says to ignore relative paths.
+	const xdg = env.XDG_STATE_HOME;
+	const stateHome = xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".local", "state");
+	return join(stateHome, "pi-delegate", "delegate.log");
 }
 
-export function appendDelegateLog(path: string, record: Record<string, unknown>): void {
-	appendFileSync(path, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
+/** Moves a regular log file from its pre-0.54.0 location unless the new location has been used. */
+function moveLegacyLog(path: string): void {
+	const legacy = join(homedir(), ".pi", "agent", "delegate.log");
+	try {
+		// During another session's rotation only the .1 file exists.
+		if ([path, `${path}.1`].some(file => lstatSync(file, { throwIfNoEntry: false }))) return;
+		if (!lstatSync(legacy, { throwIfNoEntry: false })?.isFile()) return;
+		linkSync(legacy, path); // Unlike a rename, never replaces a log another process just started.
+		unlinkSync(legacy);
+	} catch {
+		/* keep the old file; new records still go to the new path */
+	}
+}
+
+/** Renames a log that `added` bytes would push past maxBytes to `<path>.1`. Symlinked logs are left alone. */
+function rotateLog(path: string, added: number, maxBytes: number): void {
+	const full = () => {
+		const stat = lstatSync(path, { throwIfNoEntry: false });
+		return Boolean(stat?.isFile() && stat.size > 0 && stat.size + added > maxBytes);
+	};
+	if (!full()) return;
+	// Pi processes share the log. The lock and second check stop one from replacing the old file with a log
+	// another just started. Expiring the lock would reopen that race, so a crash here means removing it by hand.
+	const lock = `${path}.lock`;
+	mkdirSync(lock);
+	try {
+		if (full()) renameSync(path, `${path}.1`);
+	} finally {
+		rmdirSync(lock);
+	}
+}
+
+/** Appends one JSON line, rotating first if maxBytes is set. A failed rotation never drops the record. */
+export function appendDelegateLog(path: string, record: Record<string, unknown>, maxBytes?: number): void {
+	const line = `${JSON.stringify(record)}\n`;
+	try {
+		if (maxBytes !== undefined) rotateLog(path, Buffer.byteLength(line), maxBytes);
+	} catch {
+		/* keep appending to the current file */
+	}
+	appendFileSync(path, line, { encoding: "utf8", mode: 0o600 });
 }
 
 function logChildResult(input: RunChildInput, result: ChildResult): void {
-	const path = delegateLogPath(input.env ?? process.env);
+	const env = input.env ?? process.env;
+	const path = delegateLogPath(env);
 	if (!path) return;
 	try {
+		// An override names the user's own file, so it is only ever appended to.
+		const isDefault = !env.PI_DELEGATE_LOG;
+		if (isDefault) {
+			mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+			moveLegacyLog(path);
+		}
 		appendDelegateLog(path, {
 			ts: new Date().toISOString(),
 			model: result.model ?? input.model,
@@ -117,7 +167,7 @@ function logChildResult(input: RunChildInput, result: ChildResult): void {
 			events: result.diag?.events,
 			sawAssistant: result.diag?.sawAssistant,
 			stderrTail: result.stderrTail,
-		});
+		}, isDefault ? LOG_MAX_BYTES : undefined);
 	} catch {
 		/* logging must not hide the child result */
 	}

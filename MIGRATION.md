@@ -2,6 +2,10 @@
 
 After any update, finish outstanding jobs, then `/reload`. Keep `~/.pi/agent/delegate.json` and existing archives: no data conversion or deletion is required, apart from the [legacy settings](#removed-features-and-legacy-settings) below.
 
+## 0.54.0: diagnostics log moves to the state directory
+
+The diagnostics log is now `$XDG_STATE_HOME/pi-delegate/delegate.log` (`~/.local/state` if unset) and rotates at 5 MB, keeping one old file. The first child run moves an existing `~/.pi/agent/delegate.log`. `PI_DELEGATE_LOG` still overrides the path; an overridden log is not rotated. Archives and `usage.jsonl` stay in place.
+
 ## 0.53.0: local review reports
 
 The opt-in [review-comment generator](examples/review-comment/README.md#review-workflow) 2.3.0 accepts `"repository":"local"` for Git repositories without remotes. Hosted reviews are unchanged. Update any copied script before using local mode; older versions cannot read local history.
