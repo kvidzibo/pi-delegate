@@ -1,4 +1,4 @@
-import { appendFileSync, lstatSync, mkdirSync, realpathSync, renameSync, rmdirSync, statSync } from "node:fs";
+import { appendFileSync, linkSync, lstatSync, mkdirSync, renameSync, rmdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -105,31 +105,26 @@ function moveLegacyLog(path: string): void {
 	try {
 		if (lstatSync(path, { throwIfNoEntry: false }) || !lstatSync(legacy, { throwIfNoEntry: false })?.isFile()) return;
 		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-		renameSync(legacy, path);
+		linkSync(legacy, path); // Unlike a rename, never replaces a log another process just started.
+		unlinkSync(legacy);
 	} catch {
 		/* keep the old file; new records still go to the new path */
 	}
 }
 
-/** Renames a log that `added` bytes would push past maxBytes to `<path>.1`. Pi processes share the log, so only one may rotate it. */
+/** Renames a log that `added` bytes would push past maxBytes to `<path>.1`. Symlinked logs are left alone. */
 function rotateLog(path: string, added: number, maxBytes: number): void {
 	const full = () => {
-		const stat = statSync(path, { throwIfNoEntry: false });
+		const stat = lstatSync(path, { throwIfNoEntry: false });
 		return Boolean(stat?.isFile() && stat.size > 0 && stat.size + added > maxBytes);
 	};
 	if (!full()) return;
-	const target = realpathSync.native(path); // Keep a symlinked log linked; native resolves ".." as the append does.
-	const lock = `${target}.lock`;
+	// Pi processes share the log. The lock and second check stop one from replacing the old file with a log
+	// another just started. Expiring the lock would reopen that race, so a crash here means removing it by hand.
+	const lock = `${path}.lock`;
+	mkdirSync(lock);
 	try {
-		mkdirSync(lock);
-	} catch (error) {
-		// Another process is rotating, or died doing so; a later append retries. An owner suspended for over
-		// a minute mid-rotation could cost the old file; that beats a crash disabling rotation for good.
-		if ((error as NodeJS.ErrnoException).code === "EEXIST" && Date.now() - statSync(lock).mtimeMs > 60_000) rmdirSync(lock);
-		return;
-	}
-	try {
-		if (full()) renameSync(target, `${target}.1`); // Another process may have rotated before we got the lock.
+		if (full()) renameSync(path, `${path}.1`);
 	} finally {
 		rmdirSync(lock);
 	}
