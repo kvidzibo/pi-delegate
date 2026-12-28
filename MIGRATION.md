@@ -4,7 +4,7 @@ After any update, finish outstanding jobs, then `/reload`. Keep `~/.pi/agent/del
 
 ## 0.54.0: diagnostics log moves to the state directory
 
-The diagnostics log is now `$XDG_STATE_HOME/pi-delegate/delegate.log` (`~/.local/state` if unset) and rotates at 5 MB, keeping one old file. The first child run moves an existing `~/.pi/agent/delegate.log`. `PI_DELEGATE_LOG` still overrides the path; an overridden log rotates too. Archives and `usage.jsonl` stay in place.
+The diagnostics log is now `$XDG_STATE_HOME/pi-delegate/delegate.log` (`~/.local/state` if unset) and rotates at 5 MB, keeping one old file. The first child run moves an existing `~/.pi/agent/delegate.log`. `PI_DELEGATE_LOG` still overrides the path; an overridden log is not rotated. Archives and `usage.jsonl` stay in place.
 
 ## 0.53.0: local review reports
 

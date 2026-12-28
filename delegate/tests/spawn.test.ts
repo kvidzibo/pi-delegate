@@ -142,9 +142,9 @@ test("a child run moves the old log once and writes only to the new path", async
 		writeFileSync(prompt, "Prompt");
 		process.env[homeKey] = home;
 		process.argv[1] = script;
-		const run = () => runChild({
+		const run = (log?: string) => runChild({
 			task: "secret", cwd: home, model: "test", thinking: "off", tools: [], hardTimeoutMs: 0, maxOutputBytes: 1024,
-			promptSourcePath: prompt, sessionFile: join(home, "session.jsonl"), env: { PATH: process.env.PATH, HOME: home },
+			promptSourcePath: prompt, sessionFile: join(home, "session.jsonl"), env: { PATH: process.env.PATH, HOME: home, PI_DELEGATE_LOG: log },
 		});
 		await run();
 		assert.equal(existsSync(legacy), false);
@@ -157,6 +157,17 @@ test("a child run moves the old log once and writes only to the new path", async
 		await run();
 		assert.equal(readFileSync(legacy, "utf8"), "later\n", "An existing new log is never replaced");
 		assert.equal(readFileSync(path, "utf8").trimEnd().split("\n").length, 3);
+
+		const full = `${"x".repeat(5 * 1024 * 1024 - 1)}\n`;
+		const override = join(home, "override.log");
+		writeFileSync(path, full);
+		writeFileSync(override, full);
+		await run();
+		await run(override);
+		assert.equal(readFileSync(`${path}.1`, "utf8") === full, true, "The default log rotates at 5 MB");
+		assert.equal(readFileSync(path, "utf8").trimEnd().split("\n").length, 1);
+		assert.equal(readFileSync(override, "utf8").startsWith(full), true, "An override is only appended to");
+		assert.equal(existsSync(`${override}.1`), false);
 	} finally {
 		if (oldHome === undefined) delete process.env[homeKey]; else process.env[homeKey] = oldHome;
 		process.argv[1] = oldScript!;

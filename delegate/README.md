@@ -305,7 +305,7 @@ To enable savings estimates, set `calibrationProfiles` to absolute profile paths
 | Archives | `~/.pi/agent/delegate/` | `PI_DELEGATE_ARCHIVE_DIR` (absolute path) |
 | Diagnostics log | `$XDG_STATE_HOME/pi-delegate/delegate.log` (`~/.local/state` if unset) | `PI_DELEGATE_LOG` (path; `0` disables the log, **not archives**) |
 
-The diagnostics log rotates at 5 MB, keeping one old file as `delegate.log.1`.
+The default diagnostics log rotates at 5 MB, keeping one old file as `delegate.log.1`. A `PI_DELEGATE_LOG` file is never rotated.
 
 Archive retention is indefinite. Keep archives private: they can contain sensitive prompts and tool output.
 

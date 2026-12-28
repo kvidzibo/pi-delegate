@@ -99,12 +99,13 @@ export function delegateLogPath(env: NodeJS.Dict<string> = process.env): string 
 	return join(stateHome, "pi-delegate", "delegate.log");
 }
 
-/** Moves a regular log file from its pre-0.54.0 location unless the new one already exists. */
+/** Moves a regular log file from its pre-0.54.0 location unless the new location has been used. */
 function moveLegacyLog(path: string): void {
 	const legacy = join(homedir(), ".pi", "agent", "delegate.log");
 	try {
-		if (lstatSync(path, { throwIfNoEntry: false }) || !lstatSync(legacy, { throwIfNoEntry: false })?.isFile()) return;
-		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+		// During another session's rotation only the .1 file exists.
+		if ([path, `${path}.1`].some(file => lstatSync(file, { throwIfNoEntry: false }))) return;
+		if (!lstatSync(legacy, { throwIfNoEntry: false })?.isFile()) return;
 		linkSync(legacy, path); // Unlike a rename, never replaces a log another process just started.
 		unlinkSync(legacy);
 	} catch {
@@ -130,12 +131,11 @@ function rotateLog(path: string, added: number, maxBytes: number): void {
 	}
 }
 
-/** Appends one JSON line, rotating first if needed. A failed rotation never drops the record. */
-export function appendDelegateLog(path: string, record: Record<string, unknown>, maxBytes = LOG_MAX_BYTES): void {
+/** Appends one JSON line, rotating first if maxBytes is set. A failed rotation never drops the record. */
+export function appendDelegateLog(path: string, record: Record<string, unknown>, maxBytes?: number): void {
 	const line = `${JSON.stringify(record)}\n`;
-	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 	try {
-		rotateLog(path, Buffer.byteLength(line), maxBytes);
+		if (maxBytes !== undefined) rotateLog(path, Buffer.byteLength(line), maxBytes);
 	} catch {
 		/* keep appending to the current file */
 	}
@@ -147,7 +147,12 @@ function logChildResult(input: RunChildInput, result: ChildResult): void {
 	const path = delegateLogPath(env);
 	if (!path) return;
 	try {
-		if (!env.PI_DELEGATE_LOG) moveLegacyLog(path);
+		// An override names the user's own file, so it is only ever appended to.
+		const isDefault = !env.PI_DELEGATE_LOG;
+		if (isDefault) {
+			mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+			moveLegacyLog(path);
+		}
 		appendDelegateLog(path, {
 			ts: new Date().toISOString(),
 			model: result.model ?? input.model,
@@ -162,7 +167,7 @@ function logChildResult(input: RunChildInput, result: ChildResult): void {
 			events: result.diag?.events,
 			sawAssistant: result.diag?.sawAssistant,
 			stderrTail: result.stderrTail,
-		});
+		}, isDefault ? LOG_MAX_BYTES : undefined);
 	} catch {
 		/* logging must not hide the child result */
 	}
