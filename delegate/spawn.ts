@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmdirSync, statSync } from "node:fs";
+import { appendFileSync, lstatSync, mkdirSync, realpathSync, renameSync, rmdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,7 +103,7 @@ export function delegateLogPath(env: NodeJS.Dict<string> = process.env): string 
 function moveLegacyLog(path: string): void {
 	const legacy = join(homedir(), ".pi", "agent", "delegate.log");
 	try {
-		if (existsSync(path) || !lstatSync(legacy, { throwIfNoEntry: false })?.isFile()) return;
+		if (lstatSync(path, { throwIfNoEntry: false }) || !lstatSync(legacy, { throwIfNoEntry: false })?.isFile()) return;
 		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 		renameSync(legacy, path);
 	} catch {
@@ -118,12 +118,13 @@ function rotateLog(path: string, added: number, maxBytes: number): void {
 		return Boolean(stat?.isFile() && stat.size > 0 && stat.size + added > maxBytes);
 	};
 	if (!full()) return;
-	const target = realpathSync(path); // Keep a symlinked log linked.
+	const target = realpathSync.native(path); // Keep a symlinked log linked; native resolves ".." as the append does.
 	const lock = `${target}.lock`;
 	try {
 		mkdirSync(lock);
 	} catch (error) {
-		// Another process is rotating, or died doing so; a later append retries.
+		// Another process is rotating, or died doing so; a later append retries. An owner suspended for over
+		// a minute mid-rotation could cost the old file; that beats a crash disabling rotation for good.
 		if ((error as NodeJS.ErrnoException).code === "EEXIST" && Date.now() - statSync(lock).mtimeMs > 60_000) rmdirSync(lock);
 		return;
 	}
