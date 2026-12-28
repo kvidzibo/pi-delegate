@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { appendDelegateLog, buildChildArgs, buildChildEnv, delegateLogPath } from "../spawn.ts";
+import { appendDelegateLog, buildChildArgs, buildChildEnv, delegateLogPath, runChild } from "../spawn.ts";
 import { parseProviderOwner, providerExtension, resetProviderExtensions } from "../provider-extension.ts";
 
 const base = {
@@ -76,7 +76,12 @@ test("child env marks nest", () => {
 	assert.equal(env.PATH, "/usr/bin");
 });
 
-test("delegate log path override and disable", () => {
+test("delegate log path follows XDG_STATE_HOME, override and disable", () => {
+	const fallback = join(homedir(), ".local", "state", "pi-delegate", "delegate.log");
+	assert.equal(delegateLogPath({}), fallback);
+	assert.equal(delegateLogPath({ XDG_STATE_HOME: "relative" }), fallback);
+	assert.equal(delegateLogPath({ XDG_STATE_HOME: "/state" }), "/state/pi-delegate/delegate.log");
+	assert.equal(delegateLogPath({ XDG_STATE_HOME: "/state", PI_DELEGATE_LOG: "/tmp/delegate.log" }), "/tmp/delegate.log");
 	assert.equal(delegateLogPath({ PI_DELEGATE_LOG: "0" }), undefined);
 	assert.equal(delegateLogPath({ PI_DELEGATE_LOG: "/tmp/delegate.log" }), "/tmp/delegate.log");
 });
@@ -99,6 +104,58 @@ test("delegate log writes one json line without task text", () => {
 		assert.equal(line.includes("secret"), false);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("delegate log rotates at the limit and keeps one old file", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-delegate-log-"));
+	const path = join(dir, "delegate.log");
+	try {
+		// Each record is 8 bytes, so two fit exactly.
+		for (let n = 1; n <= 5; n++) appendDelegateLog(path, { n }, 16);
+		assert.equal(readFileSync(path, "utf8"), '{"n":5}\n');
+		assert.equal(readFileSync(`${path}.1`, "utf8"), '{"n":3}\n{"n":4}\n');
+		assert.deepEqual(readdirSync(dir).sort(), ["delegate.log", "delegate.log.1"]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a child run moves the old log once and writes only to the new path", async () => {
+	const home = mkdtempSync(join(tmpdir(), "pi-delegate-home-"));
+	const agent = join(home, ".pi", "agent");
+	const legacy = join(agent, "delegate.log");
+	const path = join(home, ".local", "state", "pi-delegate", "delegate.log");
+	const script = join(home, "pi.mjs");
+	const prompt = join(home, "prompt.md");
+	const oldHome = process.env.HOME;
+	const oldScript = process.argv[1];
+	try {
+		mkdirSync(agent, { recursive: true });
+		writeFileSync(legacy, '{"old":1}\n');
+		writeFileSync(script, "process.exit(3);\n");
+		writeFileSync(prompt, "Prompt");
+		process.env.HOME = home;
+		process.argv[1] = script;
+		const run = () => runChild({
+			task: "secret", cwd: home, model: "test", thinking: "off", tools: [], hardTimeoutMs: 0, maxOutputBytes: 1024,
+			promptSourcePath: prompt, sessionFile: join(home, "session.jsonl"), env: { PATH: process.env.PATH, HOME: home },
+		});
+		await run();
+		assert.equal(existsSync(legacy), false);
+		const lines = readFileSync(path, "utf8").trimEnd().split("\n");
+		assert.equal(lines.length, 2);
+		assert.equal(lines[0], '{"old":1}');
+		assert.equal(JSON.parse(lines[1]!).model, "test");
+
+		writeFileSync(legacy, "later\n");
+		await run();
+		assert.equal(readFileSync(legacy, "utf8"), "later\n", "An existing new log is never replaced");
+		assert.equal(readFileSync(path, "utf8").trimEnd().split("\n").length, 3);
+	} finally {
+		if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+		process.argv[1] = oldScript!;
+		rmSync(home, { recursive: true, force: true });
 	}
 });
 
